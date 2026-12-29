@@ -888,6 +888,7 @@ unsafe extern "system" fn file_info_proc(
                         prompt: true,
                         // A file name typed in Save As wins over the URL's.
                         file_name: (!file_name.is_empty()).then_some(file_name),
+                        ..Default::default()
                     };
                     let _ = DestroyWindow(hwnd);
                     add_download_with(&url, &opts);

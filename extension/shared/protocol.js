@@ -6,7 +6,8 @@
  * and via require() in Node tests. No build step, no dependencies.
  *
  * Wire schema mirrors crates/jdm-msghost (both sides validate).
- * Privacy: cookies are NEVER sent to the native host.
+ * Headers: only cookie/userAgent/referer/origin for the requested
+ * download are sent (signed CDNs 403 without them); never logged.
  */
 (function (global) {
   "use strict";
@@ -172,8 +173,20 @@
     return envelope("get_status", {});
   }
 
+  function sanitizeHeaders(h) {
+    if (!h || typeof h !== "object") return null;
+    var out = {};
+    var limits = { cookie: 8192, userAgent: 1024, referer: MAX_URL_LEN, origin: 2048 };
+    Object.keys(limits).forEach(function (key) {
+      var v = h[key];
+      if (typeof v === "string" && v && v.length <= limits[key] &&
+          !/[\u0000-\u001f\u007f]/.test(v)) out[key] = v;
+    });
+    return Object.keys(out).length ? out : null;
+  }
+
   // fields: url (required), referer, pageUrl, filename, userAgent, mime,
-  // size, explicit. Unknown/unsafe fields (cookies!) are dropped here.
+  // size, explicit, headers{cookie,userAgent,referer,origin}.
   function makeDownload(fields) {
     fields = fields || {};
     if (!isHttpUrl(fields.url)) return null;
@@ -192,6 +205,8 @@
     if (typeof fields.size === "number" && fields.size >= 0) {
       payload.size = Math.floor(fields.size);
     }
+    var headers = sanitizeHeaders(fields.headers);
+    if (headers) payload.headers = headers;
     return envelope("download", payload);
   }
 
@@ -224,6 +239,7 @@
       hasVideo: f.hasVideo === true,
       hasAudio: f.hasAudio === true,
       label: typeof f.label === "string" ? f.label.slice(0, 160) : "",
+      headers: sanitizeHeaders(f.headers) || {},
     };
   }
 
@@ -235,6 +251,8 @@
     if (typeof fields.title === "string" && fields.title.trim()) {
       payload.title = fields.title.trim().slice(0, 512);
     }
+    var headers = sanitizeHeaders(fields.headers);
+    if (headers) payload.headers = headers;
     if (Array.isArray(fields.formats)) {
       var formats = fields.formats.map(sanitizeFormat).filter(Boolean).slice(0, 80);
       if (formats.length) payload.formats = formats;
@@ -261,6 +279,7 @@
     makeDownload: makeDownload,
     makeVideoCandidate: makeVideoCandidate,
     sanitizeFormat: sanitizeFormat,
+    sanitizeHeaders: sanitizeHeaders,
   };
 
   global.JDMProtocol = api;

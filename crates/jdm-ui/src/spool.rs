@@ -28,6 +28,7 @@ pub struct SpoolDownload {
     pub filename: Option<String>,
     pub size: Option<i64>,
     pub explicit: bool,
+    pub headers: jdm_msghost::RequestHeaders,
 }
 
 /// What the host asked for.
@@ -39,6 +40,7 @@ pub enum SpoolRecord {
         media_url: Option<String>,
         title: Option<String>,
         formats: Vec<jdm_msghost::VideoFormat>,
+        headers: jdm_msghost::RequestHeaders,
     },
 }
 
@@ -84,6 +86,7 @@ pub fn parse_record(text: &str) -> Option<SpoolRecord> {
                     .get("explicit")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
+                headers: jdm_msghost::parse_headers(payload).unwrap_or_default(),
             }))
         }
         "video_candidate" => Some(SpoolRecord::VideoCandidate {
@@ -91,6 +94,7 @@ pub fn parse_record(text: &str) -> Option<SpoolRecord> {
             media_url: bounded_str(payload, "mediaUrl", MAX_URL_LEN),
             title: bounded_str(payload, "title", 256),
             formats: parse_formats(payload),
+            headers: jdm_msghost::parse_headers(payload).unwrap_or_default(),
         }),
         _ => None,
     }
@@ -157,6 +161,7 @@ fn parse_formats(payload: &Value) -> Vec<jdm_msghost::VideoFormat> {
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
                 label: bounded_str(item, "label", 160).unwrap_or_default(),
+                headers: jdm_msghost::parse_headers(item).unwrap_or_default(),
             })
         })
         .collect()
@@ -361,6 +366,7 @@ mod tests {
                 media_url,
                 title,
                 formats,
+                headers: _,
             } => {
                 assert_eq!(page_url, "https://v.example/w");
                 assert_eq!(media_url.as_deref(), Some("https://v.example/m.mp4"));
@@ -373,13 +379,14 @@ mod tests {
 
     #[test]
     fn parses_video_candidate_formats() {
-        let text = r#"{"kind":"video_candidate","requestId":"r3","receivedUnixMs":1,"payload":{"pageUrl":"https://www.youtube.com/watch?v=x","title":"Clip","formats":[{"itag":22,"kind":"direct","url":"https://cdn.example/v22.mp4","container":"mp4","width":1280,"height":720,"bitrate":2000000,"size":30000000,"hasVideo":true,"hasAudio":true,"label":"720p - 28.6 MB"},{"kind":"hls","url":"https://cdn.example/live.m3u8","hasVideo":true,"hasAudio":true},{"kind":"direct","url":"file:///etc/passwd"}]}}"#;
+        let text = r#"{"kind":"video_candidate","requestId":"r3","receivedUnixMs":1,"payload":{"pageUrl":"https://www.youtube.com/watch?v=x","title":"Clip","formats":[{"itag":22,"kind":"direct","url":"https://cdn.example/v22.mp4","container":"mp4","width":1280,"height":720,"bitrate":2000000,"size":30000000,"hasVideo":true,"hasAudio":true,"label":"720p - 28.6 MB","headers":{"cookie":"SID=x","origin":"https://www.youtube.com"}},{"kind":"hls","url":"https://cdn.example/live.m3u8","hasVideo":true,"hasAudio":true},{"kind":"direct","url":"file:///etc/passwd"}]}}"#;
         match parse_record(text).unwrap() {
             SpoolRecord::VideoCandidate { formats, .. } => {
                 assert_eq!(formats.len(), 2);
                 assert_eq!(formats[0].height, 720);
                 assert_eq!(formats[0].size, 30_000_000);
                 assert_eq!(formats[1].kind, "hls");
+                assert_eq!(formats[0].headers.cookie.as_deref(), Some("SID=x"));
             }
             _ => panic!("wrong kind"),
         }
@@ -402,6 +409,7 @@ mod tests {
             has_video: true,
             has_audio: true,
             label: String::new(),
+            headers: Default::default(),
         };
         let label = format_display_label(&f);
         assert!(label.contains("720p - 1280x720 - MP4"), "{label}");

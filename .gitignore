@@ -18,3 +18,4 @@ lcov.info
 /jdm-main.diff.png
 tests/visual/output/
 docs/reference-images/
+node_modules/

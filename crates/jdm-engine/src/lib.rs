@@ -1,7 +1,7 @@
 //! JDM download engine (Phase 3: HTTP/2, HLS/DASH, proxy, auth, limits).
 //!
 //! Own clean-room code, low dependency:
-//! - Probe: HEAD, then `Range: bytes=0-0` to prove resume support.
+//! - Probe: GET `Range: bytes=0-0` (signed video CDNs often 403 HEAD).
 //!   Range support is the main split condition (study-33..41 evidence).
 //! - Segmented parallel download: each worker thread owns a connection
 //!   and a file handle, seeks to its segment offset and writes directly
@@ -552,6 +552,10 @@ pub struct DownloadOptions {
     /// SEC-12: per-request User-Agent override (Options ▸ Connection).
     /// Falls back to the JDM default when unset.
     pub user_agent: Option<String>,
+    /// Browser-captured request headers (cookie/origin/referer/user-agent).
+    /// Values are allow-listed and bound to the first download origin in
+    /// `Ctx`, so cookies never leak to an unrelated redirect/segment host.
+    pub extra_headers: Vec<(String, String)>,
     /// Global speed cap in bytes/sec (`None` or `Some(0)` = unlimited).
     /// Ignored when `limiter` is set.
     pub speed_limit_bps: Option<u64>,
@@ -579,6 +583,7 @@ impl Default for DownloadOptions {
             password: None,
             referer: None,
             user_agent: None,
+            extra_headers: Vec::new(),
             speed_limit_bps: None,
             limiter: None,
             prefer_http2: true,
@@ -598,6 +603,8 @@ pub(crate) struct Ctx {
     pub password: Option<String>,
     pub referer: Option<String>,
     pub user_agent: Option<String>,
+    pub extra_headers: Vec<(String, String)>,
+    header_origin: Option<(String, String, u16)>,
     /// SEC-02 defense in depth: If-Range for segmented resumes.
     pub(crate) if_range: Option<String>,
     auth_origin: Option<(String, String, u16)>,
@@ -623,6 +630,8 @@ impl Ctx {
             password: opts.password.clone(),
             referer: opts.referer.clone(),
             user_agent: opts.user_agent.clone(),
+            extra_headers: opts.extra_headers.clone(),
+            header_origin: None,
             if_range: None,
             auth_origin: None,
             limiter,
@@ -640,6 +649,9 @@ impl Ctx {
     /// different origin (redirect / CDN segment host) send no
     /// Authorization — credentials never leak cross-origin.
     pub(crate) fn bind_credentials(&mut self, url: &ParsedUrl) {
+        if self.header_origin.is_none() && !self.extra_headers.is_empty() {
+            self.header_origin = Some(url.origin());
+        }
         if self.username.is_none() {
             if let Some(u) = &url.username {
                 self.username = Some(u.clone());
@@ -1253,6 +1265,26 @@ fn request_once(
             extra.push(("referer".into(), referer.clone()));
         }
     }
+    if ctx
+        .header_origin
+        .as_ref()
+        .is_none_or(|o| *o == url.origin())
+    {
+        for (name, value) in &ctx.extra_headers {
+            let name = name.to_ascii_lowercase();
+            if !matches!(
+                name.as_str(),
+                "cookie" | "origin" | "referer" | "user-agent"
+            ) || value.is_empty()
+                || value.len() > 8192
+                || value.chars().any(|c| c.is_control())
+                || extra.iter().any(|(n, _)| n == &name)
+            {
+                continue;
+            }
+            extra.push((name, value.clone()));
+        }
+    }
     if let Some((a, b)) = range {
         // Closed range `bytes=a-b`, or open-ended `bytes=a-` (to EOF)
         // when the end is unknown (DASH SegmentBase media tail).
@@ -1466,9 +1498,9 @@ fn file_name_from_disposition(v: &str) -> Option<String> {
     }
 }
 
-/// Probe a URL with default options: follow up to 5 redirects, HEAD
-/// first; if size/range is unclear, prove resume with a 1-byte Range
-/// GET (206 = resumable).
+/// Probe a URL with default options: follow up to 5 redirects with a
+/// 1-byte Range GET (206 = resumable; never HEAD — signed video CDNs
+/// answer HEAD with 403).
 pub fn probe(url: &str) -> Result<ProbeResult> {
     probe_with_options(url, &DownloadOptions::default())
 }
@@ -1488,64 +1520,105 @@ fn probe_with(url: &str, tls: Option<&Arc<ClientConfig>>) -> Result<ProbeResult>
 }
 
 fn probe_ctx(url: &str, ctx: &Ctx) -> Result<ProbeResult> {
-    let (resp, final_url) = request_follow(ctx, "HEAD", url, None)?;
+    // Signed CDN URLs (YouTube/googlevideo in particular) commonly
+    // reject HEAD with 403 while accepting the exact GET the browser
+    // would make. Probe that way first, preserving the full signed
+    // query in `url.path`; one byte also proves Range/resume support.
+    let (resp, final_url) = request_follow(ctx, "GET", url, Some((0, Some(0))))?;
     let head = resp.head;
     let http2 = resp.http2;
-    if head.status >= 400 && head.status != 405 && head.status != 501 {
+    if head.status == 416 {
+        // Range start past EOF: total is in `Content-Range: bytes */N`.
+        let total = head
+            .get("content-range")
+            .and_then(|v| v.rsplit('/').next())
+            .and_then(|v| v.parse::<u64>().ok());
+        if let Some(total) = total {
+            return Ok(ProbeResult {
+                status: 200,
+                content_length: Some(total),
+                accept_ranges: true,
+                resumable: total > 0,
+                content_type: head.get("content-type").map(|s| s.to_string()),
+                file_name: head
+                    .get("content-disposition")
+                    .and_then(file_name_from_disposition),
+                final_url,
+                http2,
+                validator: None,
+            });
+        }
+    }
+    if head.status >= 400 {
+        // Some servers reject Range itself; retry one plain GET (head
+        // only is read, connection closes) before declaring failure.
+        if matches!(head.status, 400 | 403 | 405 | 416 | 501) {
+            let parsed = parse_url(&final_url)?;
+            if let Ok(resp2) = request(ctx, "GET", &parsed, None) {
+                if resp2.head.status < 400 {
+                    let h = resp2.head;
+                    let range_total = (h.status == 206)
+                        .then(|| {
+                            h.get("content-range")
+                                .and_then(|v| v.rsplit('/').next())
+                                .and_then(|v| v.parse::<u64>().ok())
+                        })
+                        .flatten();
+                    return Ok(ProbeResult {
+                        status: h.status,
+                        content_length: range_total
+                            .or_else(|| h.get("content-length").and_then(|v| v.parse().ok())),
+                        accept_ranges: h.status == 206
+                            || h.get("accept-ranges")
+                                .is_some_and(|v| v.eq_ignore_ascii_case("bytes")),
+                        resumable: h.status == 206,
+                        content_type: h.get("content-type").map(|s| s.to_string()),
+                        file_name: h
+                            .get("content-disposition")
+                            .and_then(file_name_from_disposition),
+                        final_url,
+                        http2: resp2.http2,
+                        validator: None,
+                    });
+                }
+            }
+        }
         return Err(EngineError::Http {
             status: head.status,
             message: "probe failed".into(),
         });
     }
-    let head_ok = head.status < 400;
-    let mut content_length = if head_ok {
-        head.get("content-length").and_then(|v| v.parse().ok())
-    } else {
-        None
-    };
-    let accept_ranges = head
-        .get("accept-ranges")
-        .map(|v| v.eq_ignore_ascii_case("bytes"))
-        .unwrap_or(false);
-    let content_type = head.get("content-type").map(|s| s.to_string());
-    let file_name = head
-        .get("content-disposition")
-        .and_then(file_name_from_disposition);
-    // SEC-02: prefer ETag, fall back to Last-Modified; strip control
-    // characters so the value can never forge extra header lines.
+    let mut content_length = None;
+    let mut resumable = false;
+    if head.status == 206 {
+        resumable = true;
+        content_length = head
+            .get("content-range")
+            .and_then(|v| v.rsplit('/').next())
+            .and_then(|v| v.parse::<u64>().ok());
+    }
+    if content_length.is_none() && head.status == 200 {
+        content_length = head.get("content-length").and_then(|v| v.parse().ok());
+    }
+    // 206 with `/*` total: keep resumable, size unknown (single-stream
+    // fallback in download_with_seg handles it); do not invent a size.
     let validator = head
         .get("etag")
         .or_else(|| head.get("last-modified"))
         .map(|v| v.chars().filter(|c| !c.is_control()).collect::<String>())
         .filter(|v| !v.is_empty());
-
-    // Prove Range support with a real 1-byte request when size is known,
-    // or learn the size that way when HEAD was refused/unclear.
-    let mut resumable = false;
-    if content_length.map(|l| l > 0).unwrap_or(true) {
-        let parsed = parse_url(&final_url)?;
-        if let Ok(resp2) = request(ctx, "GET", &parsed, Some((0, Some(0)))) {
-            let h2 = resp2.head;
-            if h2.status == 206 {
-                resumable = true;
-                if let Some(cr) = h2.get("content-range") {
-                    // bytes 0-0/12345
-                    if let Some(t) = cr.rsplit('/').next().and_then(|v| v.parse::<u64>().ok()) {
-                        content_length = Some(t);
-                    }
-                }
-            } else if h2.status == 200 && content_length.is_none() {
-                content_length = h2.get("content-length").and_then(|v| v.parse().ok());
-            }
-        }
-    }
     Ok(ProbeResult {
-        status: if head_ok { head.status } else { 200 },
+        status: head.status,
         content_length,
-        accept_ranges,
+        accept_ranges: resumable
+            || head
+                .get("accept-ranges")
+                .is_some_and(|v| v.eq_ignore_ascii_case("bytes")),
         resumable,
-        content_type,
-        file_name,
+        content_type: head.get("content-type").map(|s| s.to_string()),
+        file_name: head
+            .get("content-disposition")
+            .and_then(file_name_from_disposition),
         final_url,
         http2,
         validator,
@@ -2978,8 +3051,14 @@ pub(crate) mod tests3 {
                         ),
                         None => ("200 OK", &data[..]),
                     };
+                    let cr = match range {
+                        Some((a, b)) => {
+                            format!("Content-Range: bytes {a}-{}/{total}\r\n", b.min(total - 1))
+                        }
+                        None => String::new(),
+                    };
                     let head = format!(
-                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\n{cr}Accept-Ranges: bytes\r\nConnection: close\r\n\r\n",
                         body.len()
                     );
                     let _ = stream.write_all(head.as_bytes());
@@ -3254,8 +3333,14 @@ pub(crate) mod tests3 {
                         ),
                         None => ("200 OK", &data[..]),
                     };
+                    let cr = match range {
+                        Some((a, b)) => {
+                            format!("Content-Range: bytes {a}-{}/{total}\r\n", b.min(total - 1))
+                        }
+                        None => String::new(),
+                    };
                     let head = format!(
-                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\n{cr}Accept-Ranges: bytes\r\nConnection: close\r\n\r\n",
                         body.len()
                     );
                     let _ = stream.write_all(head.as_bytes());
@@ -4294,7 +4379,7 @@ mod tests_cov {
         ]);
         let probe = probe_with_options(&format!("{base}/f"), &opts).unwrap();
         assert_eq!(probe.content_length, Some(12345));
-        assert!(probe.resumable && probe.status == 200);
+        assert!(probe.resumable && probe.status == 206);
         // HEAD 501 + range ignored (200): size from GET content-length.
         let (base, _) = serve_script(vec![
             resp(501, &[("Content-Length", "0")], b""),
@@ -4303,28 +4388,60 @@ mod tests_cov {
         let probe = probe_with_options(&format!("{base}/f"), &opts).unwrap();
         assert_eq!(probe.content_length, Some(777));
         assert!(!probe.resumable);
-        // Unparseable content-range total keeps HEAD size.
-        let (base, _) = serve_script(vec![
-            resp(
-                200,
-                &[("Content-Length", "50"), ("Accept-Ranges", "bytes")],
-                b"",
-            ),
-            resp(
-                206,
-                &[("Content-Length", "1"), ("Content-Range", "bytes 0-0/*")],
-                b"x",
-            ),
-        ]);
+        // Unparseable content-range total: resumable, size unknown.
+        let (base, _) = serve_script(vec![resp(
+            206,
+            &[("Content-Length", "1"), ("Content-Range", "bytes 0-0/*")],
+            b"x",
+        )]);
         let probe = probe_with_options(&format!("{base}/f"), &opts).unwrap();
-        assert_eq!(probe.content_length, Some(50));
+        assert_eq!(probe.content_length, None);
         assert!(probe.accept_ranges);
         // Zero-length file: no range probe needed.
         let (base, captured) = serve_script(vec![resp(200, &[("Content-Length", "0")], b"")]);
         let probe = probe_with_options(&format!("{base}/f"), &opts).unwrap();
         assert_eq!(probe.content_length, Some(0));
         assert_eq!(captured.lock().unwrap().len(), 1);
-        // HEAD 404 is an error without a range probe.
+        // Signed video CDN fixture: HEAD would 403, GET Range succeeds;
+        // full signed query + browser headers must be preserved/sent.
+        let (base, captured) = serve_script(vec![resp(
+            206,
+            &[("Content-Length", "1"), ("Content-Range", "bytes 0-0/999")],
+            b"x",
+        )]);
+        let opts = DownloadOptions {
+            referer: Some("https://www.youtube.com/watch?v=abc".into()),
+            user_agent: Some("BrowserUA/1".into()),
+            extra_headers: vec![
+                ("cookie".into(), "SID=fixture".into()),
+                ("origin".into(), "https://www.youtube.com".into()),
+                ("x-evil".into(), "no".into()),
+            ],
+            ..DownloadOptions::default()
+        };
+        let probe = probe_with_options(
+            &format!("{base}/videoplayback?expire=1&sig=a%2Fb&itag=18"),
+            &opts,
+        )
+        .unwrap();
+        assert_eq!(probe.content_length, Some(999));
+        let req = captured.lock().unwrap()[0].clone();
+        assert!(
+            req.starts_with("GET /videoplayback?expire=1&sig=a%2Fb&itag=18 "),
+            "{req}"
+        );
+        let low = req.to_ascii_lowercase();
+        for h in [
+            "range: bytes=0-0",
+            "cookie: sid=fixture",
+            "origin: https://www.youtube.com",
+            "referer: https://www.youtube.com/watch?v=abc",
+            "user-agent: browserua/1",
+        ] {
+            assert!(low.contains(h), "missing {h} in {req}");
+        }
+        assert!(!low.contains("x-evil"));
+        // GET 404 is an error without a retry.
         let (base, captured) = serve_script(vec![resp(404, &[("Content-Length", "0")], b"")]);
         assert!(matches!(
             probe_with_options(&format!("{base}/f"), &opts),
@@ -4338,7 +4455,6 @@ mod tests_cov {
         let opts = DownloadOptions::default();
         // Chunked body with extensions + trailer downloads fine.
         let (base, _) = serve_script(vec![
-            resp(200, &[], b""), // HEAD, no length
             resp(200, &[], b""), // range probe, no length
             resp(
                 200,
@@ -4358,7 +4474,6 @@ mod tests_cov {
         ] {
             let (base, _) = serve_script(vec![
                 resp(200, &[], b""),
-                resp(200, &[], b""),
                 resp(200, &[("Transfer-Encoding", "chunked")], body),
             ]);
             let result = download(&format!("{base}/f"), &dest(name), &opts, |_, _, _| {});
@@ -4370,7 +4485,6 @@ mod tests_cov {
         }
         // Declared length longer than body: incomplete error.
         let (base, _) = serve_script(vec![
-            resp(200, &[("Content-Length", "100")], b""),
             resp(200, &[("Content-Length", "100")], b""),
             resp(200, &[("Content-Length", "100")], b"0123456789"),
         ]);
@@ -4385,7 +4499,6 @@ mod tests_cov {
         // GET 500 after a good probe.
         let (base, _) = serve_script(vec![
             resp(200, &[("Content-Length", "10")], b""),
-            resp(200, &[("Content-Length", "10")], b""),
             resp(500, &[("Content-Length", "0")], b""),
         ]);
         assert!(matches!(
@@ -4394,7 +4507,6 @@ mod tests_cov {
         ));
         // Cancelled before the body read.
         let (base, _) = serve_script(vec![
-            resp(200, &[("Content-Length", "10")], b""),
             resp(200, &[("Content-Length", "10")], b""),
             cl(b"0123456789"),
         ]);
@@ -4414,7 +4526,6 @@ mod tests_cov {
         // 204 GET: no body, zero downloaded, success.
         let (base, _) = serve_script(vec![
             resp(200, &[], b""),
-            resp(200, &[], b""),
             resp(204, &[("Content-Length", "10")], b"0123456789"),
         ]);
         let out = download(
@@ -4429,11 +4540,6 @@ mod tests_cov {
 
     #[test]
     fn download_segmented_error_paths() {
-        let head = resp(
-            200,
-            &[("Content-Length", "1000"), ("Accept-Ranges", "bytes")],
-            b"",
-        );
         let range_probe = resp(
             206,
             &[("Content-Length", "1"), ("Content-Range", "bytes 0-0/1000")],
@@ -4445,7 +4551,6 @@ mod tests_cov {
         };
         // Worker range request refused with 200.
         let (base, _) = serve_script(vec![
-            head.clone(),
             range_probe.clone(),
             resp(200, &[("Content-Length", "1000")], &[7u8; 1000]),
         ]);
@@ -4455,7 +4560,6 @@ mod tests_cov {
         let _ = std::fs::remove_file(state_path_for(&d));
         // Worker connection closes early.
         let (base, _) = serve_script(vec![
-            head.clone(),
             range_probe.clone(),
             resp(206, &[("Content-Length", "1000")], &[7u8; 10]),
         ]);
@@ -4467,7 +4571,6 @@ mod tests_cov {
         let _ = std::fs::remove_file(state_path_for(&d));
         // Cancelled segmented download.
         let (base, _) = serve_script(vec![
-            head,
             range_probe,
             resp(206, &[("Content-Length", "1000")], &[7u8; 1000]),
         ]);

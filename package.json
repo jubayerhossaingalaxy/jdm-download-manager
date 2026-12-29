@@ -1,0 +1,29 @@
+{
+  "name": "jdm-download-manager",
+  "version": "0.6.22",
+  "description": "Clean-room, IDM-feel native download manager for Windows. Developed by Jubayer Hossain. Own code, own icon, own words \u2014 no IDM/MDM code or assets (MDM is GPL-3.0 reference for method/ideas only, never copied).",
+  "main": "index.js",
+  "directories": {
+    "doc": "docs",
+    "test": "tests"
+  },
+  "scripts": {
+    "test": "node --test extension/tests/*.test.mjs",
+    "playwright:extension": "node scripts/playwright-extension.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jubayerhossaingalaxy/jdm-download-manager.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/jubayerhossaingalaxy/jdm-download-manager/issues"
+  },
+  "homepage": "https://github.com/jubayerhossaingalaxy/jdm-download-manager#readme",
+  "devDependencies": {
+    "playwright": "^1.66.1"
+  },
+  "private": true
+}

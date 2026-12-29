@@ -46,9 +46,10 @@
     "downloads",
     "contextMenus",
     "storage",
-    "activeTab"
+    "activeTab",
+    "cookies"
   ],
   "short_name": "JDM",
-  "version": "0.6.21",
+  "version": "0.6.22",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsWbb5RqeOES/K5TybE81NvkBVWpjBdoQ022TNtudrzMWkoDIafgN+Ft95k1kX3alaD7yrPdsHFY6BeXPubE1kFz0gKkSPO75bHLq0EZYEYuEyguZeK1m/m2tc8Yo1eYa1Okv+tFroXXw9BK3F9hUzJkt5UoEOyYvdrQ3iyAjV6KXAABw96gnpKx6U3n96RWMuJ9YNX4VFEo5hD1y+YAOMsZIFojR3zZOMOEhOWSPbdi3ZsheR0lNHBcuge2XPf5UfQ0iwyfPbgJ3Zwq0L+YKk1NxrjGV/oCPcMnwDAbPWkvTyYbD9s042jBqZro6Lle6mmlC+IlY/NPvB3xRLoOXCQIDAQAB"
 }

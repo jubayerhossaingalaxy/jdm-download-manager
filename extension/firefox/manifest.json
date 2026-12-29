@@ -54,8 +54,9 @@
     "downloads",
     "contextMenus",
     "storage",
-    "activeTab"
+    "activeTab",
+    "cookies"
   ],
   "short_name": "JDM",
-  "version": "0.6.21"
+  "version": "0.6.22"
 }

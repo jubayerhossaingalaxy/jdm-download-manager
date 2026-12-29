@@ -241,6 +241,11 @@ pub(crate) struct AppState {
     /// Session-only logins by host ("proxy" for the proxy login).
     /// Passwords are never written to the store.
     pub(crate) session_auth: Mutex<HashMap<String, Credentials>>,
+    /// Browser headers by download id (session only; cookie never
+    /// persisted to store/logs).
+    pub(crate) session_headers: Mutex<HashMap<i64, jdm_msghost::RequestHeaders>>,
+    /// Fresh alternate video formats for 403 retry, by download id.
+    pub(crate) session_alternates: Mutex<HashMap<i64, Vec<jdm_msghost::VideoFormat>>>,
     /// (download id, url, is_proxy) waiting for an auth prompt on
     /// the UI thread after an HTTP 401/407.
     pub(crate) pending_auth: Mutex<VecDeque<(i64, String, bool)>>,
@@ -1056,6 +1061,8 @@ pub fn run() -> Result<(), String> {
             prev_status: Mutex::new(HashMap::new()),
             scheduler_was_active: Mutex::new(false),
             session_auth: Mutex::new(HashMap::new()),
+            session_headers: Mutex::new(HashMap::new()),
+            session_alternates: Mutex::new(HashMap::new()),
             pending_auth: Mutex::new(VecDeque::new()),
             auth_prompted: Mutex::new(HashSet::new()),
             search_query: Mutex::new(String::new()),
@@ -3979,6 +3986,7 @@ fn start_download(item: DownloadItem) {
         cancels.insert(id, Arc::clone(&cancel));
     }
     std::thread::spawn(move || {
+        let mut item = item;
         let app = state();
         let dest = PathBuf::from(&item.folder).join(&item.file_name);
         let set_live = |downloaded: u64, total: Option<u64>, speed: f64, status: &str| {
@@ -4042,7 +4050,13 @@ fn start_download(item: DownloadItem) {
         if !warnings.is_empty() {
             unsafe { set_status(&format!("Note: {}", warnings.join("; "))) };
         }
-        let opts = jdm_engine::DownloadOptions {
+        let browser_headers = app
+            .session_headers
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&id).cloned())
+            .unwrap_or_default();
+        let mut opts = jdm_engine::DownloadOptions {
             connections: adapter.connections,
             cancel: Arc::clone(&cancel),
             proxy: match &adapter.proxy {
@@ -4061,146 +4075,225 @@ fn start_download(item: DownloadItem) {
             username: adapter.auth.as_ref().map(|c| c.username.clone()),
             password: adapter.auth.as_ref().map(|c| c.password.clone()),
             speed_limit_bps: adapter.speed_limit_bps,
-            referer: item.referer.clone(),
+            referer: browser_headers
+                .referer
+                .clone()
+                .or_else(|| item.referer.clone()),
             max_bandwidth_bps: dash_bandwidth_cap(&item.url),
-            // R9 (SEC-12): the saved User-Agent reaches the engine.
-            user_agent: adapter.user_agent.clone(),
+            // Browser UA wins for captured downloads (CDN signed for it).
+            user_agent: browser_headers
+                .user_agent
+                .clone()
+                .or(adapter.user_agent.clone()),
+            extra_headers: browser_headers.pairs(),
             ..Default::default()
         };
-        set_live(item.downloaded, item.size, 0.0, "Probing");
-        // HLS/DASH manifests are not probed as files (the manifest
-        // itself would rename/size the download); the media engine
-        // fetches and parses them directly.
-        let probe_result = if media_kind(&item.url).is_some() {
-            Ok(jdm_engine::ProbeResult {
-                status: 200,
-                final_url: item.url.clone(),
-                content_length: None,
-                accept_ranges: false,
-                resumable: false,
-                file_name: None,
-                content_type: None,
-                http2: false,
-                validator: None,
-            })
-        } else {
-            jdm_engine::probe_with_options(&item.url, &opts)
-        };
-        match probe_result {
-            Ok(p) => {
-                if let Ok(store) = app.store.lock() {
-                    let _ = store.update_probe(item.id, p.content_length, p.resumable);
-                    if let Some(name) = &p.file_name {
-                        let clean = jdm_core::sanitize_file_name(name);
-                        if clean != item.file_name {
-                            let _ = store.update_file_name(item.id, &clean);
+        'attempt: loop {
+            set_live(item.downloaded, item.size, 0.0, "Probing");
+            // HLS/DASH manifests are not probed as files (the manifest
+            // itself would rename/size the download); the media engine
+            // fetches and parses them directly.
+            let probe_result = if media_kind(&item.url).is_some() {
+                Ok(jdm_engine::ProbeResult {
+                    status: 200,
+                    final_url: item.url.clone(),
+                    content_length: None,
+                    accept_ranges: false,
+                    resumable: false,
+                    file_name: None,
+                    content_type: None,
+                    http2: false,
+                    validator: None,
+                })
+            } else {
+                jdm_engine::probe_with_options(&item.url, &opts)
+            };
+            match probe_result {
+                Ok(p) => {
+                    if let Ok(store) = app.store.lock() {
+                        let _ = store.update_probe(item.id, p.content_length, p.resumable);
+                        if let Some(name) = &p.file_name {
+                            let clean = jdm_core::sanitize_file_name(name);
+                            if clean != item.file_name {
+                                let _ = store.update_file_name(item.id, &clean);
+                            }
                         }
                     }
+                    app.refresh_items();
                 }
-                app.refresh_items();
-            }
-            Err(jdm_engine::EngineError::Http { status, .. }) if status == 401 || status == 407 => {
-                set_live(item.downloaded, item.size, 0.0, "Authentication required");
-                if let Ok(store) = app.store.lock() {
-                    let _ = store.update_progress(item.id, item.downloaded, DownloadStatus::Error);
+                Err(jdm_engine::EngineError::Http { status, .. })
+                    if status == 401 || status == 407 =>
+                {
+                    set_live(item.downloaded, item.size, 0.0, "Authentication required");
+                    if let Ok(store) = app.store.lock() {
+                        let _ =
+                            store.update_progress(item.id, item.downloaded, DownloadStatus::Error);
+                    }
+                    app.refresh_items();
+                    queue_auth_prompt(id, &item.url, status == 407);
+                    return;
                 }
-                app.refresh_items();
-                queue_auth_prompt(id, &item.url, status == 407);
-                return;
-            }
-            Err(e) => {
-                set_live(item.downloaded, item.size, 0.0, &format!("Error: {e}"));
-                if let Ok(store) = app.store.lock() {
-                    let _ = store.update_progress(item.id, item.downloaded, DownloadStatus::Error);
+                Err(e) => {
+                    if matches!(e, jdm_engine::EngineError::Http { status: 403, .. }) {
+                        let alt = app.session_alternates.lock().ok().and_then(|mut m| {
+                            m.get_mut(&id).and_then(|v| {
+                                if v.is_empty() {
+                                    None
+                                } else {
+                                    Some(v.remove(0))
+                                }
+                            })
+                        });
+                        if let Some(alt) = alt {
+                            startup_log("download: 403, retrying fresh alternate format");
+                            item.url = match alt.kind.as_str() {
+                                "hls" => format!("{}#jdm-hls", alt.url),
+                                "dash" => format!("{}#jdm-dash-{}", alt.url, alt.bitrate),
+                                _ => alt.url.clone(),
+                            };
+                            if !alt.headers.is_empty() {
+                                opts.extra_headers = alt.headers.pairs();
+                                if alt.headers.user_agent.is_some() {
+                                    opts.user_agent = alt.headers.user_agent.clone();
+                                }
+                                if alt.headers.referer.is_some() {
+                                    opts.referer = alt.headers.referer.clone();
+                                }
+                                if let Ok(mut m) = app.session_headers.lock() {
+                                    m.insert(id, alt.headers.clone());
+                                }
+                            }
+                            if let Ok(store) = app.store.lock() {
+                                let _ = store.update_url(item.id, &item.url);
+                            }
+                            continue 'attempt;
+                        }
+                    }
+                    set_live(item.downloaded, item.size, 0.0, &format!("Error: {e}"));
+                    if let Ok(store) = app.store.lock() {
+                        let _ =
+                            store.update_progress(item.id, item.downloaded, DownloadStatus::Error);
+                    }
+                    app.refresh_items();
+                    return;
                 }
-                app.refresh_items();
-                return;
             }
-        }
-        let app2 = Arc::clone(&app);
-        let progress = |info: jdm_engine::ProgressInfo| {
-            if let Ok(mut live) = app2.live.lock() {
-                live.insert(
-                    id,
-                    LiveProgress {
-                        downloaded: info.downloaded,
-                        total: info.total,
-                        speed: info.speed,
-                        status: "Downloading".into(),
-                        segments: info.segments,
-                    },
-                );
-            }
-        };
-        let result = match media_kind(&item.url) {
-            Some("hls") => jdm_engine::download_hls_ex(&item.url, &dest, &opts, progress),
-            Some("dash") => jdm_engine::download_dash_ex(&item.url, &dest, &opts, progress),
-            _ => jdm_engine::download_ex(&item.url, &dest, &opts, progress),
-        };
-        match result {
-            Ok(out) => {
-                let total = out.total.or(Some(out.downloaded));
-                if let Ok(mut live) = app.live.lock() {
-                    let segs = live
-                        .get(&id)
-                        .map(|l| l.segments.clone())
-                        .unwrap_or_default();
+            let app2 = Arc::clone(&app);
+            let progress = |info: jdm_engine::ProgressInfo| {
+                if let Ok(mut live) = app2.live.lock() {
                     live.insert(
                         id,
                         LiveProgress {
-                            downloaded: out.downloaded,
-                            total,
-                            speed: 0.0,
-                            status: "Complete".into(),
-                            segments: segs,
+                            downloaded: info.downloaded,
+                            total: info.total,
+                            speed: info.speed,
+                            status: "Downloading".into(),
+                            segments: info.segments,
                         },
                     );
                 }
-                if let Ok(store) = app.store.lock() {
-                    let _ = store.update_probe(item.id, total, out.resumable);
-                    let _ =
-                        store.update_progress(item.id, out.downloaded, DownloadStatus::Complete);
+            };
+            let result = match media_kind(&item.url) {
+                Some("hls") => jdm_engine::download_hls_ex(&item.url, &dest, &opts, progress),
+                Some("dash") => jdm_engine::download_dash_ex(&item.url, &dest, &opts, progress),
+                _ => jdm_engine::download_ex(&item.url, &dest, &opts, progress),
+            };
+            match result {
+                Ok(out) => {
+                    let total = out.total.or(Some(out.downloaded));
+                    if let Ok(mut live) = app.live.lock() {
+                        let segs = live
+                            .get(&id)
+                            .map(|l| l.segments.clone())
+                            .unwrap_or_default();
+                        live.insert(
+                            id,
+                            LiveProgress {
+                                downloaded: out.downloaded,
+                                total,
+                                speed: 0.0,
+                                status: "Complete".into(),
+                                segments: segs,
+                            },
+                        );
+                    }
+                    if let Ok(store) = app.store.lock() {
+                        let _ = store.update_probe(item.id, total, out.resumable);
+                        let _ = store.update_progress(
+                            item.id,
+                            out.downloaded,
+                            DownloadStatus::Complete,
+                        );
+                    }
+                }
+                Err(jdm_engine::EngineError::Http { status, .. })
+                    if status == 401 || status == 407 =>
+                {
+                    let done = app
+                        .live
+                        .lock()
+                        .ok()
+                        .and_then(|l| l.get(&id).map(|p| p.downloaded))
+                        .unwrap_or(0);
+                    set_live(done, item.size, 0.0, "Authentication required");
+                    if let Ok(store) = app.store.lock() {
+                        let _ = store.update_progress(item.id, done, DownloadStatus::Error);
+                    }
+                    queue_auth_prompt(id, &item.url, status == 407);
+                }
+                Err(jdm_engine::EngineError::Cancelled) => {
+                    let done = app
+                        .live
+                        .lock()
+                        .ok()
+                        .and_then(|l| l.get(&id).map(|p| p.downloaded))
+                        .unwrap_or(0);
+                    set_live(done, item.size, 0.0, "Paused");
+                    if let Ok(store) = app.store.lock() {
+                        let _ = store.update_progress(item.id, done, DownloadStatus::Paused);
+                    }
+                }
+                Err(e) => {
+                    let done = app
+                        .live
+                        .lock()
+                        .ok()
+                        .and_then(|l| l.get(&id).map(|p| p.downloaded))
+                        .unwrap_or(0);
+                    if done == 0 && matches!(e, jdm_engine::EngineError::Http { status: 403, .. }) {
+                        let alt = app.session_alternates.lock().ok().and_then(|mut m| {
+                            m.get_mut(&id).and_then(|v| {
+                                if v.is_empty() {
+                                    None
+                                } else {
+                                    Some(v.remove(0))
+                                }
+                            })
+                        });
+                        if let Some(alt) = alt {
+                            startup_log("download: 403, retrying fresh alternate format");
+                            item.url = alt.url.clone();
+                            if !alt.headers.is_empty() {
+                                opts.extra_headers = alt.headers.pairs();
+                                if let Ok(mut m) = app.session_headers.lock() {
+                                    m.insert(id, alt.headers.clone());
+                                }
+                            }
+                            if let Ok(store) = app.store.lock() {
+                                let _ = store.update_url(item.id, &item.url);
+                            }
+                            continue 'attempt;
+                        }
+                    }
+                    set_live(done, item.size, 0.0, &format!("Error: {e}"));
+                    if let Ok(store) = app.store.lock() {
+                        let _ = store.update_progress(item.id, done, DownloadStatus::Error);
+                    }
                 }
             }
-            Err(jdm_engine::EngineError::Http { status, .. }) if status == 401 || status == 407 => {
-                let done = app
-                    .live
-                    .lock()
-                    .ok()
-                    .and_then(|l| l.get(&id).map(|p| p.downloaded))
-                    .unwrap_or(0);
-                set_live(done, item.size, 0.0, "Authentication required");
-                if let Ok(store) = app.store.lock() {
-                    let _ = store.update_progress(item.id, done, DownloadStatus::Error);
-                }
-                queue_auth_prompt(id, &item.url, status == 407);
-            }
-            Err(jdm_engine::EngineError::Cancelled) => {
-                let done = app
-                    .live
-                    .lock()
-                    .ok()
-                    .and_then(|l| l.get(&id).map(|p| p.downloaded))
-                    .unwrap_or(0);
-                set_live(done, item.size, 0.0, "Paused");
-                if let Ok(store) = app.store.lock() {
-                    let _ = store.update_progress(item.id, done, DownloadStatus::Paused);
-                }
-            }
-            Err(e) => {
-                let done = app
-                    .live
-                    .lock()
-                    .ok()
-                    .and_then(|l| l.get(&id).map(|p| p.downloaded))
-                    .unwrap_or(0);
-                set_live(done, item.size, 0.0, &format!("Error: {e}"));
-                if let Ok(store) = app.store.lock() {
-                    let _ = store.update_progress(item.id, done, DownloadStatus::Error);
-                }
-            }
+            app.refresh_items();
+            break 'attempt;
         }
-        app.refresh_items();
     });
 }
 
@@ -4222,6 +4315,7 @@ unsafe fn handle_video_candidate(
     media_url: Option<String>,
     title: Option<String>,
     formats: Vec<jdm_msghost::VideoFormat>,
+    headers: jdm_msghost::RequestHeaders,
 ) {
     let title = title.unwrap_or_else(|| "Video".to_string());
     if formats.is_empty() {
@@ -4234,6 +4328,7 @@ unsafe fn handle_video_candidate(
             };
             opts.description = title;
             opts.referer = Some(page_url);
+            opts.headers = headers;
             add_download_with(&media, &opts);
         } else {
             message(
@@ -4281,6 +4376,22 @@ unsafe fn handle_video_candidate(
         ));
         opts.description = page_url.clone();
         opts.referer = Some(page_url.clone());
+        opts.headers = headers.merged(&f.headers);
+        // Fresh-format retry pool: same kind/audio shape first, then
+        // closest height/bitrate; protected/empty/current excluded.
+        let mut alts: Vec<_> = formats
+            .iter()
+            .filter(|a| {
+                !a.protected
+                    && !a.url.is_empty()
+                    && a.url != f.url
+                    && a.has_video == f.has_video
+                    && a.has_audio == f.has_audio
+            })
+            .cloned()
+            .collect();
+        alts.sort_by_key(|a| ((a.height - f.height).abs(), (a.bitrate - f.bitrate).abs()));
+        opts.alternates = alts;
         opts.category = Some(if f.has_video { "Video" } else { "Music" }.to_string());
         add_download_with(&url, &opts)
     };
@@ -4322,7 +4433,8 @@ unsafe fn drain_spool() {
                 if let Some(page) = &d.page_url {
                     opts.description = page.clone();
                 }
-                opts.referer = d.referer.clone();
+                opts.referer = d.referer.clone().or_else(|| d.headers.referer.clone());
+                opts.headers = d.headers.clone();
                 add_download_with(&d.url, &opts);
             }
             Some(crate::spool::SpoolRecord::VideoCandidate {
@@ -4330,8 +4442,9 @@ unsafe fn drain_spool() {
                 media_url,
                 title,
                 formats,
+                headers,
             }) => {
-                handle_video_candidate(page_url, media_url, title, formats);
+                handle_video_candidate(page_url, media_url, title, formats, headers);
             }
             None => {}
         }
@@ -4575,6 +4688,8 @@ pub(super) struct AddOptions {
     pub(super) prompt: bool,
     /// File name typed in the Download File Info dialog, if any.
     pub(super) file_name: Option<String>,
+    pub(super) headers: jdm_msghost::RequestHeaders,
+    pub(super) alternates: Vec<jdm_msghost::VideoFormat>,
 }
 
 impl Default for AddOptions {
@@ -4588,6 +4703,8 @@ impl Default for AddOptions {
             start_now: true,
             prompt: true,
             file_name: None,
+            headers: Default::default(),
+            alternates: Vec::new(),
         }
     }
 }
@@ -4636,6 +4753,11 @@ pub(super) unsafe fn add_download_with(url: &str, opts: &AddOptions) -> bool {
                     .ok()
                     .and_then(|items| items.iter().find(|i| i.url == url).cloned());
                 if let Some(item) = existing {
+                    if !opts.headers.is_empty() {
+                        if let Ok(mut m) = app.session_headers.lock() {
+                            m.insert(item.id.0, opts.headers.clone());
+                        }
+                    }
                     if item.status != DownloadStatus::Complete {
                         start_download(item);
                     } else if let Some(folder) = Path::new(&item.folder).to_str() {
@@ -4723,6 +4845,18 @@ pub(super) unsafe fn add_download_with(url: &str, opts: &AddOptions) -> bool {
     if let Ok(store) = app.store.lock() {
         if let Ok(new_id) = store.insert_download(&item) {
             item.id = new_id;
+        }
+    }
+    if item.id.0 > 0 {
+        if !opts.headers.is_empty() {
+            if let Ok(mut m) = app.session_headers.lock() {
+                m.insert(item.id.0, opts.headers.clone());
+            }
+        }
+        if !opts.alternates.is_empty() {
+            if let Ok(mut m) = app.session_alternates.lock() {
+                m.insert(item.id.0, opts.alternates.clone());
+            }
         }
     }
     app.refresh_items();
@@ -5143,6 +5277,8 @@ unsafe fn dlg_add_advanced(hwnd: HWND) {
             start_now,
             prompt: true,
             file_name: None,
+            headers: Default::default(),
+            alternates: Vec::new(),
         },
     );
     if added && !start_now {
@@ -6262,6 +6398,7 @@ pub(crate) unsafe fn on_command(hwnd: HWND, id: usize) {
                         start_now: true,
                         prompt: false,
                         file_name: Some(item.file_name.clone()),
+                        ..Default::default()
                     };
                     add_download_with(&item.url, &opts);
                     refresh_table();

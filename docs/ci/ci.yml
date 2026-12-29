@@ -79,6 +79,26 @@ jobs:
           components: clippy, llvm-tools-preview
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test -p jdm-core -p jdm-engine -p jdm-store
+      - name: Install Wine/Xvfb/xdotool/ImageMagick + Playwright
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq wine64 xvfb xdotool imagemagick
+          npm i -D playwright && npx playwright install --with-deps chromium
+      - name: Extension tests + validate
+        run: |
+          node --test extension/tests/*.test.mjs
+          node extension/package.mjs
+          node extension/validate.mjs extension/dist/chrome-edge extension/dist/firefox
+      - name: Wine+Xvfb smoke + SSIM/pixel-diff (JDM.exe screenshot/log)
+        run: |
+          pip install Pillow
+          python3 tests/visual/compare.py --self-test
+          bash scripts/wine-smoke.sh || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jdm-wine-smoke
+          path: dist/wine-smoke/
+          if-no-files-found: warn
       - name: Visual compare self-test (generated images)
         run: |
           pip install Pillow

@@ -340,3 +340,26 @@ never a Linux-only claim.
   recreates the service after install. NSIS Setup v0.6.18 built on
   Linux (makensis), package 185/190 extra 0. Real Windows upgrade
   over a running WinDivert service unverified; owner test owed.
+
+## Mandatory Linux test before delivery (owner, 2026-12-30)
+
+- "jora tali diye holeo" + "sob add kor": Wine64 + Xvfb + Playwright +
+  xdotool + ImageMagick compare + CI workflow draft + test harness
+  scripts/docs are part of the project (docs/TESTING.md).
+- Before EVERY delivery run `scripts/linux-test.sh` on Linux: fmt,
+  clippy -D warnings, Rust tests, extension tests/validate, Windows
+  cross-build, package compare, NSIS installer, then
+  `scripts/wine-smoke.sh` (JDM.exe under Wine+Xvfb, alive check,
+  xdotool window title, ImageMagick screenshot/compare, startup.log).
+- Report Wine result honestly: PASS/FAIL with screenshot/log path.
+  Wine is not real Windows; owner Windows test remains final proof.
+- v0.6.22 YouTube 403 fix: extension sends cookie/user-agent/referer/
+  origin (cookies permission; allow-listed, bounded, Debug-redacted,
+  session-only in app, never logged/persisted); engine probe is GET
+  Range 0-0 (never HEAD), signed query preserved, extra headers bound
+  to first origin; 403 retries fresh alternate format from the picker
+  pool. Fixture tests in engine/msghost/spool/protocol.
+- SSIM/pixel-diff (owner yes, 2026-12-30): tests/visual/compare.py
+  (exact/similarity/diff %, MAE/RMSE, block SSIM, diff image) runs in
+  wine-smoke + Linux CI; reference absent = self-test + honest
+  "not measured", never a fake %.

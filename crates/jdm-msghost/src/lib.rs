@@ -7,8 +7,9 @@
 //! browser side just because it is ours — any local process could speak
 //! to this host if the browser registration is bypassed).
 //!
-//! Privacy rule: the extension never sends cookies. It sends the URL,
-//! referer/page URL, filename hint and user-agent only.
+//! Browser headers (cookie/user-agent/referer/origin) are accepted only
+//! for the requested download, validated/bounded, never logged, and
+//! Debug-redacted. Signed video CDNs 403 without them.
 
 pub mod json;
 
@@ -29,6 +30,85 @@ pub const MAX_OUTBOUND_BYTES: usize = 1024 * 1024;
 const MAX_URL_LEN: usize = 8192;
 const MAX_BATCH_ITEMS: usize = 500;
 
+/// Browser request headers for one download. Cookie is sensitive:
+/// manual Debug redacts it; callers must never log this struct's values.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct RequestHeaders {
+    pub cookie: Option<String>,
+    pub user_agent: Option<String>,
+    pub referer: Option<String>,
+    pub origin: Option<String>,
+}
+impl std::fmt::Debug for RequestHeaders {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RequestHeaders")
+            .field("cookie", &self.cookie.as_ref().map(|_| "<redacted>"))
+            .field("user_agent", &self.user_agent)
+            .field("referer", &self.referer)
+            .field("origin", &self.origin)
+            .finish()
+    }
+}
+impl RequestHeaders {
+    pub fn is_empty(&self) -> bool {
+        self.cookie.is_none()
+            && self.user_agent.is_none()
+            && self.referer.is_none()
+            && self.origin.is_none()
+    }
+    /// Engine header pairs (cookie/origin; referer/UA also have fields).
+    pub fn pairs(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        if let Some(v) = &self.cookie {
+            out.push(("cookie".into(), v.clone()));
+        }
+        if let Some(v) = &self.origin {
+            out.push(("origin".into(), v.clone()));
+        }
+        out
+    }
+    pub fn merged(&self, over: &RequestHeaders) -> RequestHeaders {
+        RequestHeaders {
+            cookie: over.cookie.clone().or_else(|| self.cookie.clone()),
+            user_agent: over.user_agent.clone().or_else(|| self.user_agent.clone()),
+            referer: over.referer.clone().or_else(|| self.referer.clone()),
+            origin: over.origin.clone().or_else(|| self.origin.clone()),
+        }
+    }
+}
+pub fn parse_headers(obj: &Value) -> Result<RequestHeaders, ProtocolError> {
+    let Some(h) = obj.get("headers") else {
+        return Ok(RequestHeaders::default());
+    };
+    if matches!(h, Value::Null) {
+        return Ok(RequestHeaders::default());
+    }
+    let clean =
+        |key: &'static str, max: usize| -> Result<Option<String>, ProtocolError> {
+            Ok(opt_string(h, key, max)?
+                .filter(|v| !v.is_empty() && !v.chars().any(|c| c.is_control())))
+        };
+    Ok(RequestHeaders {
+        cookie: clean("cookie", 8192)?,
+        user_agent: clean("userAgent", 1024)?,
+        referer: clean("referer", MAX_URL_LEN)?,
+        origin: clean("origin", 2048)?,
+    })
+}
+pub fn headers_value(h: &RequestHeaders) -> Value {
+    let mut pairs = Vec::new();
+    let mut push = |k: &str, v: &Option<String>| {
+        if let Some(v) = v {
+            pairs.push((k.to_string(), Value::Str(v.clone())));
+        }
+    };
+    push("cookie", &h.cookie);
+    push("userAgent", &h.user_agent);
+    push("referer", &h.referer);
+    push("origin", &h.origin);
+    Value::Obj(pairs)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadRequest {
     pub url: String,
@@ -41,6 +121,7 @@ pub struct DownloadRequest {
     /// True when the user explicitly asked (context menu / popup / panel),
     /// false for automatic capture. The app may confirm automatic ones.
     pub explicit: bool,
+    pub headers: RequestHeaders,
 }
 
 /// One discovered video format (extension shared/video-formats.js).
@@ -62,6 +143,7 @@ pub struct VideoFormat {
     pub has_video: bool,
     pub has_audio: bool,
     pub label: String,
+    pub headers: RequestHeaders,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +157,7 @@ pub enum Request {
         media_url: Option<String>,
         title: Option<String>,
         formats: Vec<VideoFormat>,
+        headers: RequestHeaders,
     },
 }
 
@@ -165,6 +248,7 @@ fn parse_download(obj: &Value) -> Result<DownloadRequest, ProtocolError> {
             .get("explicit")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        headers: parse_headers(obj)?,
     })
 }
 
@@ -225,6 +309,7 @@ fn parse_formats(payload: &Value) -> Result<Vec<VideoFormat>, ProtocolError> {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             label: opt_string(item, "label", 160)?.unwrap_or_default(),
+            headers: parse_headers(item)?,
         });
     }
     Ok(out)
@@ -246,6 +331,7 @@ fn format_value(f: &VideoFormat) -> Value {
         ("hasVideo".into(), Value::Bool(f.has_video)),
         ("hasAudio".into(), Value::Bool(f.has_audio)),
         ("label".into(), Value::Str(f.label.clone())),
+        ("headers".into(), headers_value(&f.headers)),
     ])
 }
 
@@ -307,6 +393,7 @@ pub fn parse_envelope(body: &str) -> Result<Envelope, ProtocolError> {
                 media_url,
                 title: opt_string(&payload, "title", 512)?,
                 formats: parse_formats(&payload)?,
+                headers: parse_headers(&payload)?,
             }
         }
         other => return Err(ProtocolError::UnknownType(other.to_string())),
@@ -440,6 +527,9 @@ fn download_value(d: &DownloadRequest) -> Value {
     push_opt("filename", &d.filename);
     push_opt("userAgent", &d.user_agent);
     push_opt("mime", &d.mime);
+    if !d.headers.is_empty() {
+        pairs.push(("headers".to_string(), headers_value(&d.headers)));
+    }
     if let Some(size) = d.size {
         pairs.push(("size".to_string(), Value::Num(size as f64)));
     }
@@ -477,6 +567,7 @@ impl Handler for SpoolHandler {
                 media_url,
                 title,
                 formats,
+                headers,
             } => {
                 let mut pairs = vec![("pageUrl".to_string(), Value::Str(page_url.clone()))];
                 if let Some(u) = media_url {
@@ -484,6 +575,9 @@ impl Handler for SpoolHandler {
                 }
                 if let Some(t) = title {
                     pairs.push(("title".to_string(), Value::Str(t.clone())));
+                }
+                if !headers.is_empty() {
+                    pairs.push(("headers".to_string(), headers_value(headers)));
                 }
                 if !formats.is_empty() {
                     pairs.push((

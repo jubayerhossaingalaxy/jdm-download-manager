@@ -126,10 +126,54 @@ function pingHost() {
   );
 }
 
+function cookieHeader(url) {
+  return new Promise(function (resolve) {
+    if (!url || !chrome.cookies || !chrome.cookies.getAll) { resolve(""); return; }
+    try {
+      chrome.cookies.getAll({ url: url }, function (cookies) {
+        if (chrome.runtime.lastError || !Array.isArray(cookies)) { resolve(""); return; }
+        resolve(cookies.map(function (c) { return c.name + "=" + c.value; })
+          .join("; ").slice(0, 8192));
+      });
+    } catch (e) { resolve(""); }
+  });
+}
+function originOf(url) {
+  try { return new URL(url).origin; } catch (e) { return ""; }
+}
+function browserHeaders(url, pageUrl) {
+  return cookieHeader(url).then(function (cookie) {
+    var headers = { userAgent: navigator.userAgent };
+    if (cookie) headers.cookie = cookie;
+    if (pageUrl) { headers.referer = pageUrl; headers.origin = originOf(pageUrl); }
+    return headers;
+  });
+}
 function queueDownload(fields) {
-  var message = P.makeDownload(fields);
-  if (!message) return Promise.reject(new Error("only http/https downloads can be sent to JDM"));
-  return sendToHost(message);
+  var pageUrl = fields.pageUrl || fields.referer;
+  return browserHeaders(fields.url, pageUrl).then(function (headers) {
+    fields.headers = headers;
+    var message = P.makeDownload(fields);
+    if (!message) throw new Error("only http/https downloads can be sent to JDM");
+    return sendToHost(message);
+  });
+}
+function queueVideo(fields) {
+  var formats = Array.isArray(fields.formats) ? fields.formats : [];
+  return browserHeaders(fields.pageUrl, fields.pageUrl).then(function (headers) {
+    fields.headers = headers;
+    return Promise.all(formats.map(function (f) {
+      if (!f || !f.url) return Promise.resolve(f);
+      return browserHeaders(f.url, fields.pageUrl).then(function (fh) {
+        return Object.assign({}, f, { headers: fh });
+      });
+    }));
+  }).then(function (enriched) {
+    fields.formats = enriched;
+    var message = P.makeVideoCandidate(fields);
+    if (!message) throw new Error("no downloadable video found");
+    return sendToHost(message);
+  });
 }
 
 /* ---- Automatic capture of browser downloads ---- */
@@ -226,8 +270,8 @@ chrome.contextMenus.onClicked.addListener(function (info, tab) {
     // Only the content script can read the page's player data, so
     // ask it to collect formats; fall back to a bare candidate.
     var fallback = function () {
-      var message = P.makeVideoCandidate({ pageUrl: pageUrl, title: tab && tab.title });
-      if (message) sendToHost(message).catch(function () { pingHost(); });
+      queueVideo({ pageUrl: pageUrl, title: tab && tab.title })
+        .catch(function () { pingHost(); });
     };
     if (tab && tab.id && chrome.tabs && chrome.tabs.sendMessage) {
       chrome.tabs.sendMessage(tab.id, { kind: "jdm-collect-video" }, function (reply) {
@@ -245,17 +289,12 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
   var pageUrl = (sender.tab && sender.tab.url) || request.pageUrl;
 
   if (request.kind === "jdm-video") {
-    var videoMsg = P.makeVideoCandidate({
+    queueVideo({
       pageUrl: pageUrl,
       mediaUrl: request.mediaUrl,
       title: request.title,
       formats: request.formats,
-    });
-    if (!videoMsg) {
-      sendResponse({ ok: false, error: "no downloadable video found" });
-      return false;
-    }
-    sendToHost(videoMsg).then(
+    }).then(
       function () { sendResponse({ ok: true }); },
       function (err) {
         pingHost();

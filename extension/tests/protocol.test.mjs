@@ -49,12 +49,11 @@ test("filename helpers sanitize Windows-illegal characters", () => {
   assert.equal(P.extensionOf("no-extension"), "");
 });
 
-test("download envelope drops cookies and unsafe fields", () => {
+test("download envelope keeps only allow-listed browser headers", () => {
   const msg = P.makeDownload({
     url: "https://example.com/a.zip",
     referer: "https://example.com/page",
-    cookie: "session=secret",
-    headers: { Authorization: "Bearer secret" },
+    headers: { cookie: "SID=fixture", origin: "https://example.com", userAgent: "BrowserUA/1", referer: "https://example.com/page", Authorization: "Bearer x" },
     explicit: true,
     size: 123.9,
   });
@@ -62,8 +61,10 @@ test("download envelope drops cookies and unsafe fields", () => {
   assert.equal(msg.type, "download");
   assert.equal(msg.payload.filename, "a.zip");
   assert.equal(msg.payload.size, 123);
-  assert.equal("cookie" in msg.payload, false);
-  assert.equal("headers" in msg.payload, false);
+  assert.deepEqual(msg.payload.headers, { cookie: "SID=fixture",
+    origin: "https://example.com", userAgent: "BrowserUA/1",
+    referer: "https://example.com/page" });
+  assert.equal(P.sanitizeHeaders({ cookie: "a\r\nX-Evil: 1" }), null);
   assert.equal(P.makeDownload({ url: "file:///etc/passwd" }), null);
 });
 
