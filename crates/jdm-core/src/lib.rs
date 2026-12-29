@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+pub mod state_data;
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_CONNECTIONS: u32 = 32;
 pub const DEFAULT_CONNECTIONS: u32 = 8;

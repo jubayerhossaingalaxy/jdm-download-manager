@@ -79,3 +79,18 @@ test("video candidate envelope", () => {
   assert.equal(P.isVideoUrl("https://cdn.example.com/v.webm"), true);
   assert.equal(P.isVideoUrl("https://cdn.example.com/v.zip"), false);
 });
+
+test("exclusion patterns: host, wildcard path, scheme; force/prevent keys", () => {
+  assert.equal(P.matchesExclusionPattern("https://www.example.com/a.zip", "example.com"), true);
+  assert.equal(P.matchesExclusionPattern("https://x.cdn.test/private/a.zip", "*.cdn.test/private/*"), true);
+  assert.equal(P.matchesExclusionPattern("https://x.cdn.test/public/a.zip", "*.cdn.test/private/*"), false);
+  assert.equal(P.matchesExclusionPattern("http://secure.test/a.zip", "https://secure.test/*"), false);
+  const item = { url: "https://cdn.test/page", filename: "page" };
+  assert.equal(P.shouldCapture(item, { forceKey: true }), true);
+  assert.equal(P.shouldCapture(item, { forceKey: true, preventKey: true }), false);
+  assert.equal(P.shouldCapture(item, { forceKey: true, enabled: false }), false);
+  assert.equal(
+    P.shouldCapture({ url: "https://example.com/a.zip" }, { forceKey: true, excludedHosts: ["example.com"] }),
+    false
+  );
+});

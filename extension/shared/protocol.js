@@ -86,26 +86,58 @@
     }
   }
 
+  // Own exclusion syntax, shared with jdm-core state_data:
+  // host, *.host, host/path/*, https://host/path/*
+  function matchesExclusionPattern(url, entry) {
+    if (!isHttpUrl(url)) return false;
+    var raw = String(entry || "").trim().toLowerCase();
+    if (!raw || /\s/.test(raw)) return false;
+    var scheme = null;
+    var rest = raw;
+    var schemeAt = raw.indexOf("://");
+    if (schemeAt !== -1) {
+      scheme = raw.slice(0, schemeAt);
+      if (scheme !== "http" && scheme !== "https") return false;
+      rest = raw.slice(schemeAt + 3);
+    }
+    var slash = rest.indexOf("/");
+    var patternHost = slash === -1 ? rest : rest.slice(0, slash);
+    var patternPath = slash === -1 ? "" : rest.slice(slash).split(/[?#]/)[0];
+    if (!patternHost) return false;
+    var parsed = new URL(url);
+    if (scheme && parsed.protocol !== scheme + ":") return false;
+    var host = parsed.hostname.toLowerCase();
+    var suffix = patternHost.replace(/^\*\./, "").replace(/^\./, "");
+    if (!(host === suffix || host.endsWith("." + suffix))) return false;
+    if (!patternPath || patternPath === "/*" || patternPath === "*") return true;
+    if (patternPath.endsWith("*")) {
+      return parsed.pathname.startsWith(patternPath.slice(0, -1));
+    }
+    return parsed.pathname === patternPath;
+  }
+
   function isExcludedHost(url, excludedHosts) {
-    var host = hostOf(url);
-    if (!host || !Array.isArray(excludedHosts)) return false;
+    if (!hostOf(url) || !Array.isArray(excludedHosts)) return false;
     return excludedHosts.some(function (entry) {
-      var e = String(entry || "").trim().toLowerCase().replace(/^\*\./, "");
-      return e && (host === e || host.endsWith("." + e));
+      return matchesExclusionPattern(url, entry);
     });
   }
 
   /*
    * Decide whether an automatic browser download should be captured.
-   * opts: { enabled, excludedHosts, captureExtensions, minSizeBytes }
+   * opts: { enabled, excludedHosts, captureExtensions, minSizeBytes,
+   *         forceKey, preventKey } — prevent wins over everything;
+   *         force bypasses type/size but never disabled/excluded.
    * item: { url, filename, mime, size }
    * Explicit user actions (context menu/popup/panel) bypass this check.
    */
   function shouldCapture(item, opts) {
     opts = opts || {};
+    if (opts.preventKey === true) return false;
     if (opts.enabled === false) return false;
     if (!item || !isHttpUrl(item.url)) return false;
     if (isExcludedHost(item.url, opts.excludedHosts)) return false;
+    if (opts.forceKey === true) return true;
     var exts = Array.isArray(opts.captureExtensions) && opts.captureExtensions.length
       ? opts.captureExtensions
       : CAPTURE_EXTENSIONS;
@@ -185,6 +217,7 @@
     sanitizeFilename: sanitizeFilename,
     hostOf: hostOf,
     isExcludedHost: isExcludedHost,
+    matchesExclusionPattern: matchesExclusionPattern,
     shouldCapture: shouldCapture,
     isVideoUrl: isVideoUrl,
     makePing: makePing,

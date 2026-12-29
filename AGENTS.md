@@ -287,3 +287,16 @@ never a Linux-only claim.
   WM_DESTROY and WM_QUIT carry the tagged reason. 207 tests, clippy
   Linux clean, zigbuild package 185/190 extra 0. Real Windows
   unverified; owner startup.log last lines if it still closes.
+- v0.6.14 clean-room state data (2026-12-30, owner supplied IDM.zip:
+  "use it 100% then make clean-room"): archive studied at file-role/
+  format-shape level only (42 entries; no code/assets/text/lists or
+  personal values copied). Own equivalents in
+  crates/jdm-core/src/state_data.rs: ExclusionList (host/*.host/path/
+  scheme), PendingUrlList, CategoryData (jdmfc.dat + JDMFType.dat from
+  one model), FolderHistory, GlobalErrorLog (bounded, query-stripped),
+  QueueState/ScheduleState (checksummed Scheduler/*.jdmstate),
+  generate_pac (jdm_proxy.pac), decide_capture (prevent>disabled>
+  excluded>force>type>size). Extension protocol.js mirrors exclusion
+  path rules + force/prevent keys. First-run seeding in win.rs
+  (seed_state_data_files, never overwrites) incl. Grabber/Projects +
+  DwnlData dirs. Mapping: docs/clean-room-idm-zip-mapping-v0.6.14.md.

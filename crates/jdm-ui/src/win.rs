@@ -609,6 +609,62 @@ fn data_dir() -> PathBuf {
         PathBuf::from(".").join("JDM-data")
     }
 }
+/// Seed JDM's own clean-room state-data files in the data folder on
+/// first run (never overwriting user edits): capture exclusions,
+/// category + file-type tables, pending URL list, folder history,
+/// global error log, scheduler queue/schedule state, generated PAC.
+/// Formats live in jdm_core::state_data; SQLite stays the live store.
+fn seed_state_data_files() {
+    use jdm_core::state_data::{
+        generate_pac, CategoryData, ExclusionList, FolderHistory, GlobalErrorLog, PendingUrlList,
+        ProxyAction, QueueState, ScheduleState,
+    };
+    let dir = data_dir();
+    let _ = std::fs::create_dir_all(dir.join("Scheduler"));
+    let _ = std::fs::create_dir_all(dir.join("Grabber").join("Projects"));
+    let _ = std::fs::create_dir_all(dir.join("DwnlData"));
+    let categories = CategoryData::default();
+    let files: Vec<(PathBuf, String)> = vec![
+        (
+            dir.join("defexclist.txt"),
+            ExclusionList::defaults().generate(),
+        ),
+        (dir.join("jdmfc.dat"), categories.generate_category_file()),
+        (
+            dir.join("JDMFType.dat"),
+            categories.generate_filetype_file(),
+        ),
+        (
+            dir.join("pending-urls.txt"),
+            PendingUrlList::default().generate(),
+        ),
+        (
+            dir.join("folder-history.txt"),
+            FolderHistory::default().generate(),
+        ),
+        (
+            dir.join("global-errors.log"),
+            GlobalErrorLog::default().generate(),
+        ),
+        (
+            dir.join("Scheduler").join("queue-1.jdmstate"),
+            QueueState::default().generate(),
+        ),
+        (
+            dir.join("Scheduler").join("schedule-1.jdmstate"),
+            ScheduleState::default().generate(),
+        ),
+        (
+            dir.join("jdm_proxy.pac"),
+            generate_pac(&[], &ProxyAction::Direct),
+        ),
+    ];
+    for (path, body) in files {
+        if !path.exists() {
+            let _ = std::fs::write(path, body);
+        }
+    }
+}
 fn download_dir() -> PathBuf {
     let configured = settings().download_folder;
     if !configured.trim().is_empty() {
@@ -785,6 +841,8 @@ pub fn run() -> Result<(), String> {
         startup_log("run: opening store");
         let store = Store::open(&data_dir().join("jdm.db")).map_err(|e| e.to_string())?;
         startup_log("run: store open");
+        seed_state_data_files();
+        startup_log("run: state data seeded");
         let ui_settings = UiSettings::from_lookup(|k| store.get_setting(k).ok().flatten());
         let start_with_windows = ui_settings.start_with_windows;
         let scheduler = SchedulerSettings::from_lookup(|k| store.get_setting(k).ok().flatten());

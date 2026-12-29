@@ -4,7 +4,7 @@ Clean-room, IDM-feel native download manager for Windows.
 Developed by Jubayer Hossain. Own code, own icon, own words — no IDM/MDM
 code or assets (MDM is GPL-3.0 reference for method/ideas only, never copied).
 
-## Status: v0.6.13 (Stage B + Sites Logins)
+## Status: v0.6.14 (Stage B + Sites Logins)
 
 - 9-crate Rust workspace: `jdm-core`, `jdm-engine` (HTTP/1.1+HTTP/2 over
   rustls, HLS/DASH, PAC proxy, segmented resume), `jdm-store` (SQLite),
