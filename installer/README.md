@@ -1,4 +1,4 @@
-# JDM Installer (Inno Setup, v0.5.0)
+# JDM Installer (Inno Setup, v0.5.1)
 
 | Tool | কাজ | Free |
 |---|---|---|
@@ -9,8 +9,8 @@
 ## Build (Windows / CI)
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File installer\build.ps1            # v0.5.0
-pwsh installer/build.ps1 -Version 0.5.0 -BuildExtension                 # + extension dist
+powershell -ExecutionPolicy Bypass -File installer\build.ps1            # v0.5.1
+pwsh installer/build.ps1 -Version 0.5.1 -BuildExtension                 # + extension dist
 pwsh installer/build.ps1 -RequireWinDivert                              # release: driver না থাকলে fail
 pwsh installer/build.ps1 -SkipBuild                                     # dist\ আগে থেকে staged
 pwsh installer/build.ps1 -UseZigbuild                                   # cargo-zigbuild cross-build
@@ -42,7 +42,7 @@ pwsh installer/build.ps1 -UseZigbuild                                   # cargo-
 
 | বিষয় | অবস্থা |
 |---|---|
-| WinDivert driver install | ✅ script-এ আছে (v0.5.0) — কিন্তু vendor binary repo-তে নেই, official signed release থেকে stage না করলে installer driver ছাড়াই তৈরি হবে (warningসহ); আসল Windows-এ service install/start যাচাই বাকি ⏳ |
+| WinDivert driver install | ✅ script-এ আছে (v0.5.1) — কিন্তু vendor binary repo-তে নেই, official signed release থেকে stage না করলে installer driver ছাড়াই তৈরি হবে (warningসহ); আসল Windows-এ service install/start যাচাই বাকি ⏳ |
 | ARM64 WinDivert file নাম | ⏳ upstream 2.2 doc-এ শুধু x86/x64 তালিকা; `WinDivertARM64.sys` নাম official ARM64 release দিয়ে মিলিয়ে দেখা বাকি — stage করার আগে যাচাই করতে হবে |
 | Code signing | ❌ certificate নেই, unsigned |
 | License page | ❌ repo-তে license file নেই বলে বাদ; থাকলে `LicenseFile=` যোগ হবে |

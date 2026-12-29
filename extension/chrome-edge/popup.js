@@ -21,7 +21,7 @@ function refresh() {
         (reply.status.hostVersion ? " (host " + reply.status.hostVersion + ")" : "");
       statusEl.className = "status ok";
     } else {
-      statusEl.textContent = "JDM app not reachable — install/run JDM, browser downloads stay in the browser.";
+      statusEl.textContent = "JDM not reachable. Open JDM once to register the browser host, then reopen this popup.";
       statusEl.className = "status bad";
     }
     if (reply.settings) {

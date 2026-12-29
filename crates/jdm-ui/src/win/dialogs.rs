@@ -77,6 +77,7 @@ const ID_PROG_NAME: usize = 5010;
 const ID_PROG_LINE1: usize = 5011;
 const ID_PROG_LINE2: usize = 5012;
 const ID_PROG_LINE3: usize = 5013;
+const ID_PROG_GRID: usize = 5014;
 const PROG_TIMER: usize = 7;
 
 static OPTIONS_HWND: AtomicUsize = AtomicUsize::new(0);
@@ -1286,6 +1287,7 @@ pub unsafe fn show_progress(download_id: i64) {
     PROGRESS_ID.store(download_id, Ordering::Relaxed);
     register_dialog_class(w!("JDMProgressDialog"), Some(progress_proc));
     register_dialog_class(w!("JDMProgressBar"), Some(progress_bar_proc));
+    register_dialog_class(w!("JDMSegmentGrid"), Some(segment_grid_proc));
     let existing = HWND(PROGRESS_HWND.load(Ordering::Relaxed) as *mut _);
     if !existing.is_invalid() && IsWindow(existing).as_bool() {
         let _ = ShowWindow(existing, SW_SHOW);
@@ -1359,13 +1361,17 @@ unsafe fn build_progress(hwnd: HWND) {
         530,
         20,
     );
-    label_h(
+    label(hwnd, "Segments:", 18, 172, 530);
+    ctrl(
         hwnd,
-        "(Per-segment grid arrives when the engine exposes segment state to the UI.)",
+        w!("JDMSegmentGrid"),
+        "",
+        WS_BORDER,
+        ID_PROG_GRID,
         18,
-        176,
-        530,
-        36,
+        194,
+        528,
+        44,
     );
     button(hwnd, "Pause", ID_PROG_PAUSE, 18, 252, 110);
     button(hwnd, "Cancel Download", ID_PROG_CANCEL, 138, 252, 150);
@@ -1385,16 +1391,26 @@ unsafe fn refresh_progress(hwnd: HWND) {
         .as_ref()
         .map(|l| l.downloaded)
         .unwrap_or(item.downloaded);
-    let total = live.as_ref().and_then(|l| l.total).or(item.size);
+    let raw_total = live.as_ref().and_then(|l| l.total).or(item.size);
     let speed = live.as_ref().map(|l| l.speed).unwrap_or(0.0);
     let status = live
         .as_ref()
         .map(|l| l.status.clone())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| item.status.as_str().to_string());
-    let percent = match total {
-        Some(t) if t > 0 => format!("{:.1}%", downloaded as f64 / t as f64 * 100.0),
-        _ => "size unknown".to_string(),
+    let st = if status == "Complete" {
+        jdm_core::DownloadStatus::Complete
+    } else {
+        item.status
+    };
+    let total = jdm_core::effective_total(downloaded, raw_total, st);
+    let percent = if st == jdm_core::DownloadStatus::Complete {
+        "100.0%".to_string()
+    } else {
+        match total {
+            Some(t) if t > 0 => format!("{:.1}%", downloaded as f64 / t as f64 * 100.0),
+            _ => "size unknown".to_string(),
+        }
     };
     set_text(dlg_item(hwnd, ID_PROG_NAME), &item.file_name);
     set_text(
@@ -1428,6 +1444,8 @@ unsafe fn refresh_progress(hwnd: HWND) {
     );
     let bar = dlg_item(hwnd, ID_PROG_BAR);
     let _ = InvalidateRect(bar, None, false);
+    let grid = dlg_item(hwnd, ID_PROG_GRID);
+    let _ = InvalidateRect(grid, None, false);
 }
 
 unsafe extern "system" fn progress_proc(
@@ -1514,11 +1532,17 @@ fn progress_fraction() -> Option<f32> {
         .as_ref()
         .map(|l| l.downloaded)
         .unwrap_or(item.downloaded);
-    let total = live.as_ref().and_then(|l| l.total).or(item.size)?;
-    if total == 0 {
-        return None;
-    }
-    Some((downloaded as f64 / total as f64).clamp(0.0, 1.0) as f32)
+    let status = live.as_ref().map(|l| l.status.as_str()).unwrap_or("");
+    let st = if status == "Complete" {
+        jdm_core::DownloadStatus::Complete
+    } else {
+        item.status
+    };
+    jdm_core::progress_fraction(
+        downloaded,
+        live.as_ref().and_then(|l| l.total).or(item.size),
+        st,
+    )
 }
 
 unsafe fn paint_bar_d2d(hwnd: HWND, rect: RECT, fraction: Option<f32>) -> bool {
@@ -1624,6 +1648,106 @@ unsafe fn paint_bar_gdi(hwnd: HWND, rect: RECT, fraction: Option<f32>) {
     let _ = EndPaint(hwnd, &ps);
 }
 
+fn segment_cells() -> Vec<f32> {
+    let id = PROGRESS_ID.load(Ordering::Relaxed);
+    let Some((item, live)) = download_snapshot(id) else {
+        return vec![];
+    };
+    let downloaded = live
+        .as_ref()
+        .map(|l| l.downloaded)
+        .unwrap_or(item.downloaded);
+    let status = live.as_ref().map(|l| l.status.as_str()).unwrap_or("");
+    let complete = status == "Complete" || item.status == jdm_core::DownloadStatus::Complete;
+    if let Some(l) = &live {
+        if !l.segments.is_empty() {
+            return l
+                .segments
+                .iter()
+                .map(|(a, b, done)| {
+                    if complete {
+                        1.0
+                    } else {
+                        let len = (b - a + 1) as f64;
+                        (*done as f64 / len).clamp(0.0, 1.0) as f32
+                    }
+                })
+                .collect();
+        }
+    }
+    let total = jdm_core::effective_total(
+        downloaded,
+        live.as_ref().and_then(|l| l.total).or(item.size),
+        item.status,
+    );
+    match total {
+        Some(t) if t > 0 => jdm_engine::plan_segments(t, item.connections)
+            .iter()
+            .map(|(a, b)| {
+                if complete {
+                    1.0
+                } else {
+                    ((downloaded.saturating_sub(*a)) as f64 / (b - a + 1) as f64).clamp(0.0, 1.0)
+                        as f32
+                }
+            })
+            .collect(),
+        _ => vec![if complete { 1.0 } else { 0.0 }],
+    }
+}
+unsafe extern "system" fn segment_grid_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_PAINT => {
+            let pal = palette();
+            let mut rect = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rect);
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let track = CreateSolidBrush(windows::Win32::Foundation::COLORREF(Palette::colorref(
+                pal.muted,
+            )));
+            let _ = FillRect(hdc, &rect, track);
+            let fill = CreateSolidBrush(windows::Win32::Foundation::COLORREF(Palette::colorref(
+                pal.accent,
+            )));
+            let cells = segment_cells();
+            let n = cells.len().max(1) as i32;
+            let gap = 2;
+            let cw = ((rect.right - gap * (n + 1)) / n).max(4);
+            for (i, frac) in cells.iter().enumerate() {
+                let x = gap + i as i32 * (cw + gap);
+                let cell = RECT {
+                    left: x,
+                    top: gap,
+                    right: x + cw,
+                    bottom: rect.bottom - gap,
+                };
+                let _ = FillRect(hdc, &cell, track);
+                let fh = ((rect.bottom - gap * 2) as f32 * frac) as i32;
+                if fh > 0 {
+                    let fr = RECT {
+                        left: x,
+                        top: rect.bottom - gap - fh,
+                        right: x + cw,
+                        bottom: rect.bottom - gap,
+                    };
+                    let _ = FillRect(hdc, &fr, fill);
+                }
+            }
+            let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(track.0));
+            let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(fill.0));
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
 unsafe extern "system" fn progress_bar_proc(
     hwnd: HWND,
     msg: u32,

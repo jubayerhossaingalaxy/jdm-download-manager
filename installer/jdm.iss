@@ -1,8 +1,8 @@
-; JDM Inno Setup script -- Phase 5, v0.5.0
+; JDM Inno Setup script -- Phase 5, v0.5.1
 ; Compile on Windows with Inno Setup 6 (free):
 ;   installer\build.ps1            (recommended: builds + stages + hashes)
 ;   ISCC.exe installer\jdm.iss     (manual; needs dist\JDM.exe staged first)
-; Version can be overridden by build.ps1:  ISCC /DMyAppVersion=0.5.0 jdm.iss
+; Version can be overridden by build.ps1:  ISCC /DMyAppVersion=0.5.1 jdm.iss
 ; Unsigned build: Windows SmartScreen will warn (More info -> Run anyway).
 ; Clean-room: own name/icon/words; no IDM installer assets are used.
 ; WinDivert driver files are vendor-staged under installer\vendor\windivert\
@@ -13,7 +13,7 @@
 
 #define MyAppName "Jubayer Download Manager"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.5.0"
+  #define MyAppVersion "0.5.1"
 #endif
 #define MyAppPublisher "Jubayer Hossain"
 #define MyAppExeName "JDM.exe"

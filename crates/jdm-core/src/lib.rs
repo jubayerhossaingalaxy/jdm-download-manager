@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-pub const VERSION: &str = "0.3.0";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_CONNECTIONS: u32 = 32;
 pub const DEFAULT_CONNECTIONS: u32 = 8;
 
@@ -151,10 +151,10 @@ impl DownloadItem {
         }
     }
     pub fn percent(&self) -> f64 {
-        match self.size {
-            Some(s) if s > 0 => (self.downloaded as f64 / s as f64 * 100.0).min(100.0),
-            _ => 0.0,
-        }
+        progress_percent(self.downloaded, self.size, self.status)
+    }
+    pub fn effective_size(&self) -> Option<u64> {
+        effective_total(self.downloaded, self.size, self.status)
     }
 }
 
@@ -178,6 +178,36 @@ pub enum Event {
     },
 }
 
+/// Total to display: a finished download's real size is what arrived,
+/// even when the server never sent Content-Length (chunked response).
+pub fn effective_total(downloaded: u64, total: Option<u64>, status: DownloadStatus) -> Option<u64> {
+    match total {
+        Some(t) if t > 0 => Some(t.max(downloaded.min(t))),
+        _ if status == DownloadStatus::Complete => Some(downloaded),
+        _ => None,
+    }
+}
+pub fn progress_percent(downloaded: u64, total: Option<u64>, status: DownloadStatus) -> f64 {
+    if status == DownloadStatus::Complete {
+        return 100.0;
+    }
+    match total {
+        Some(t) if t > 0 => (downloaded as f64 / t as f64 * 100.0).clamp(0.0, 100.0),
+        _ => 0.0,
+    }
+}
+pub fn progress_fraction(
+    downloaded: u64,
+    total: Option<u64>,
+    status: DownloadStatus,
+) -> Option<f32> {
+    if status == DownloadStatus::Complete {
+        return Some(1.0);
+    }
+    total
+        .filter(|t| *t > 0)
+        .map(|t| (downloaded as f64 / t as f64).clamp(0.0, 1.0) as f32)
+}
 pub fn format_size(bytes: u64) -> String {
     const UNITS: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
     let mut v = bytes as f64;
@@ -217,12 +247,7 @@ pub fn format_eta(remaining_bytes: u64, bytes_per_sec: f64) -> String {
 pub fn file_name_from_url(url: &str) -> String {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     let last = path.rsplit('/').next().unwrap_or("");
-    let decoded = percent_decode(last);
-    if decoded.is_empty() {
-        "download.bin".to_string()
-    } else {
-        decoded
-    }
+    sanitize_file_name(&percent_decode(last))
 }
 
 fn percent_decode(s: &str) -> String {
@@ -267,6 +292,30 @@ mod tests {
             "My File.zip"
         );
         assert_eq!(file_name_from_url("http://h/"), "download.bin");
+    }
+    #[test]
+    fn complete_unknown_size_is_100() {
+        assert_eq!(
+            effective_total(161_593, None, DownloadStatus::Complete),
+            Some(161_593)
+        );
+        assert_eq!(
+            progress_percent(161_593, None, DownloadStatus::Complete),
+            100.0
+        );
+        assert_eq!(
+            progress_fraction(1, None, DownloadStatus::Complete),
+            Some(1.0)
+        );
+        assert_eq!(effective_total(10, None, DownloadStatus::Downloading), None);
+    }
+    #[test]
+    fn sanitize_names() {
+        assert_eq!(sanitize_file_name("455"), "455.bin");
+        assert_eq!(sanitize_file_name("a/b\\c:d?.zip"), "c_d_.zip");
+        assert_eq!(sanitize_file_name("CON"), "_CON.bin");
+        assert_eq!(sanitize_file_name(""), "download.bin");
+        assert_eq!(file_name_from_url("http://h/files/455?x=1"), "455.bin");
     }
     #[test]
     fn percent() {
@@ -388,7 +437,8 @@ impl Schedule {
 /// Make a Windows-safe file name (own rules): strip <>:"/\|?* and controls,
 /// trim trailing dots/spaces, avoid reserved device names.
 pub fn sanitize_file_name(name: &str) -> String {
-    let mut out: String = name
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    let mut out: String = base
         .chars()
         .map(|c| {
             if "<>:\"/\\|?*".contains(c) || (c as u32) < 0x20 {
@@ -431,6 +481,9 @@ pub fn sanitize_file_name(name: &str) -> String {
             | "LPT9"
     ) {
         out = format!("_{out}");
+    }
+    if !out.contains('.') {
+        out.push_str(".bin");
     }
     out
 }
@@ -493,7 +546,7 @@ mod tests3 {
         assert_eq!(sanitize_file_name("a<b>:c?.zip"), "a_b__c_.zip");
         assert_eq!(sanitize_file_name("CON.txt"), "_CON.txt");
         assert_eq!(sanitize_file_name("..."), "download.bin");
-        assert_eq!(sanitize_file_name("name. "), "name");
+        assert_eq!(sanitize_file_name("name. "), "name.bin");
         let ex = vec!["file.zip".to_string(), "file (1).zip".to_string()];
         assert_eq!(unique_file_name("file.zip", &ex), "file (2).zip");
         assert_eq!(unique_file_name("other.zip", &ex), "other.zip");
@@ -547,11 +600,11 @@ mod tests_cov {
 
     #[test]
     fn filename_and_percent_edges() {
-        assert_eq!(file_name_from_url("http://h"), "h");
+        assert_eq!(file_name_from_url("http://h"), "h.bin");
         assert_eq!(file_name_from_url("http://h/a/b.txt#frag"), "b.txt");
         assert_eq!(file_name_from_url("http://h/%41%42.zip"), "AB.zip");
         assert_eq!(file_name_from_url("http://h/bad%zz.zip"), "bad%zz.zip");
-        assert_eq!(file_name_from_url("http://h/trunc%2"), "trunc%2");
+        assert_eq!(file_name_from_url("http://h/trunc%2"), "trunc%2.bin");
         assert_eq!(file_name_from_url(""), "download.bin");
         assert_eq!(file_name_from_url("http://h/?q=1"), "download.bin");
     }
@@ -567,9 +620,9 @@ mod tests_cov {
         assert_eq!(d.percent(), 100.0); // clamped
         assert_eq!(sanitize_file_name(""), "download.bin");
         assert_eq!(sanitize_file_name("   "), "download.bin");
-        assert_eq!(sanitize_file_name("lpt9"), "_lpt9");
+        assert_eq!(sanitize_file_name("lpt9"), "_lpt9.bin");
         assert_eq!(sanitize_file_name("com0.txt"), "com0.txt");
-        assert_eq!(sanitize_file_name("a\u{1}b\u{7f}c"), "a_b\u{7f}c");
+        assert_eq!(sanitize_file_name("a\u{1}b\u{7f}c"), "a_b\u{7f}c.bin");
         assert_eq!(
             sanitize_file_name("normal name (1).zip"),
             "normal name (1).zip"

@@ -95,7 +95,7 @@ Read this file first, then `docs/clean-room-engine-spec.md` and
 ## Current state (update when it changes)
 
 - Clean-room study study-01–41 is done; audit and spec in `docs/`.
-- Phase 5 v0.5.0 built locally 2026-12-29: PAC proxy evaluator
+- Phase 5 v0.5.1 built (owner screenshot fixes: complete=100%/size from downloaded, segment grid, filename sanitize/.bin, first-run HKCU native-host registration Chrome/Edge/Firefox with stable extension ID, popup wrap; 180 tests, portable v0.5.1). Earlier v0.5.0 built locally 2026-12-29: PAC proxy evaluator
   (FindProxyForURL subset, AutoConfigURL + env PAC_URL, fetch/cache),
   media coverage tests + xml_attrs whitespace-around-= fix, resources
   Languages (en/bn/template, 140 keys) + HTML help (4) + Toolbar BMP/SVG

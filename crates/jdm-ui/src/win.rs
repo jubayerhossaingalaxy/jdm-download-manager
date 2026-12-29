@@ -110,10 +110,10 @@ const TRAY_ICON_ID: u32 = 1;
 const WM_TRAYICON: u32 = WM_APP + 1;
 
 const COLUMNS: [(&str, i32); 8] = [
-    ("File Name", 260),
+    ("File Name", 300),
     ("Q", 30),
-    ("Size", 90),
-    ("Status", 110),
+    ("Size", 100),
+    ("Status", 130),
     ("Time Left", 80),
     ("Transfer Rate", 110),
     ("Last Try", 90),
@@ -137,6 +137,7 @@ pub(crate) struct LiveProgress {
     pub(crate) total: Option<u64>,
     pub(crate) speed: f64,
     pub(crate) status: String,
+    pub(crate) segments: Vec<(u64, u64, u64)>,
 }
 
 pub(crate) struct AppState {
@@ -432,6 +433,77 @@ fn download_dir() -> PathBuf {
     }
 }
 
+pub(crate) const EXTENSION_ID: &str = "agalliiflpkaalbonbmklgdkgihbnbgf";
+fn json_escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+/// First-run/portable native-messaging registration (HKCU, no admin):
+/// writes host manifests pointing at the msghost beside JDM.exe and
+/// registers Chrome/Edge/Firefox. Fixes portable "app not reachable".
+pub(crate) fn register_native_host() -> Result<(), String> {
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
+        REG_OPTION_NON_VOLATILE, REG_SZ,
+    };
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let dir = exe.parent().ok_or("no exe dir")?.to_path_buf();
+    let host = ["jdm-msghost.exe", "JDMMsgHost.exe"]
+        .iter()
+        .map(|n| dir.join(n))
+        .find(|p| p.exists())
+        .ok_or("jdm-msghost.exe not found beside JDM.exe")?;
+    let out = data_dir().join("native-host");
+    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    let host_s = json_escape(&host.to_string_lossy());
+    let chrome = format!("{{\"name\":\"com.jubayerhossain.jdm\",\"description\":\"Jubayer Download Manager native messaging host\",\"path\":\"{host_s}\",\"type\":\"stdio\",\"allowed_origins\":[\"chrome-extension://{EXTENSION_ID}/\"]}}");
+    let firefox = format!("{{\"name\":\"com.jubayerhossain.jdm\",\"description\":\"Jubayer Download Manager native messaging host\",\"path\":\"{host_s}\",\"type\":\"stdio\",\"allowed_extensions\":[\"jdm@jubayerhossain.dev\"]}}");
+    let chrome_path = out.join("com.jubayerhossain.jdm.chrome.json");
+    let firefox_path = out.join("com.jubayerhossain.jdm.firefox.json");
+    std::fs::write(&chrome_path, chrome).map_err(|e| e.to_string())?;
+    std::fs::write(&firefox_path, firefox).map_err(|e| e.to_string())?;
+    let entries = [
+        (
+            r"Software\Google\Chrome\NativeMessagingHosts\com.jubayerhossain.jdm",
+            &chrome_path,
+        ),
+        (
+            r"Software\Microsoft\Edge\NativeMessagingHosts\com.jubayerhossain.jdm",
+            &chrome_path,
+        ),
+        (
+            r"Software\Mozilla\NativeMessagingHosts\com.jubayerhossain.jdm",
+            &firefox_path,
+        ),
+    ];
+    for (subkey, manifest) in entries {
+        unsafe {
+            let sub = wide(subkey);
+            let mut key = HKEY::default();
+            let st = RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(sub.as_ptr()),
+                0,
+                PCWSTR::null(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_SET_VALUE,
+                None,
+                &mut key,
+                None,
+            );
+            if st.0 != 0 {
+                return Err(format!("registry {subkey} error {}", st.0));
+            }
+            let val = wide(&manifest.to_string_lossy());
+            let bytes: Vec<u8> = val.iter().flat_map(|u| u.to_le_bytes()).collect();
+            let st = RegSetValueExW(key, PCWSTR::null(), 0, REG_SZ, Some(&bytes));
+            let _ = RegCloseKey(key);
+            if st.0 != 0 {
+                return Err(format!("registry value {subkey} error {}", st.0));
+            }
+        }
+    }
+    Ok(())
+}
 pub fn run() -> Result<(), String> {
     unsafe {
         let store = Store::open(&data_dir().join("jdm.db")).map_err(|e| e.to_string())?;
@@ -472,6 +544,7 @@ pub fn run() -> Result<(), String> {
         // Reconcile the HKCU Run entry with the saved toggle (the exe
         // may have moved since it was set). Best effort at startup.
         let _ = apply_autostart(start_with_windows);
+        let _ = register_native_host();
         app.refresh_items();
         let _ = STATE.set(app);
 
@@ -978,25 +1051,25 @@ unsafe fn layout(hwnd: HWND) {
     let mut rect = RECT::default();
     let _ = GetClientRect(hwnd, &mut rect);
     let (w, h) = (rect.right, rect.bottom);
-    let toolbar_h = 36;
+    let toolbar_h = 44;
     let status_h = 24;
-    let tree_w = 190;
+    let tree_w = 210;
     // Toolbar buttons across the top.
-    let btn_w = 92;
+    let btn_w = 104;
     for (i, (_, id)) in TOOLBAR.iter().enumerate() {
         if let Ok(btn) = GetDlgItem(hwnd, *id as i32) {
-            let _ = MoveWindow(btn, 6 + i as i32 * (btn_w + 4), 5, btn_w, 26, true);
+            let _ = MoveWindow(btn, 8 + i as i32 * (btn_w + 6), 6, btn_w, 32, true);
         }
     }
     let body_y = toolbar_h;
     let body_h = (h - toolbar_h - status_h).max(50);
-    let _ = MoveWindow(CATEGORY_HWND(), 0, body_y, tree_w, body_h, true);
+    let _ = MoveWindow(CATEGORY_HWND(), 4, body_y + 4, tree_w - 8, body_h - 8, true);
     let _ = MoveWindow(
         TABLE_HWND(),
-        tree_w,
-        body_y,
-        (w - tree_w).max(100),
-        body_h,
+        tree_w + 4,
+        body_y + 4,
+        (w - tree_w - 8).max(100),
+        body_h - 8,
         true,
     );
     let _ = MoveWindow(STATUS_HWND(), 0, h - status_h, w, status_h, true);
@@ -1131,16 +1204,28 @@ unsafe fn refresh_table() {
     for (row, item) in items.iter().enumerate() {
         let lp = live.get(&item.id.0);
         let downloaded = lp.map(|l| l.downloaded).unwrap_or(item.downloaded);
-        let total = lp.and_then(|l| l.total).or(item.size);
+        let raw_total = lp.and_then(|l| l.total).or(item.size);
         let speed = lp.map(|l| l.speed).unwrap_or(0.0);
         total_speed += speed;
         let status = lp
             .map(|l| l.status.clone())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| item.status.as_str().to_string());
-        let percent = match total {
-            Some(t) if t > 0 => format!("{status} ({:.1}%)", downloaded as f64 / t as f64 * 100.0),
-            _ => status,
+        let st = if status == "Complete" {
+            DownloadStatus::Complete
+        } else {
+            item.status
+        };
+        let total = jdm_core::effective_total(downloaded, raw_total, st);
+        let percent = if st == DownloadStatus::Complete {
+            format!("{status} (100.0%)")
+        } else {
+            match total {
+                Some(t) if t > 0 => {
+                    format!("{status} ({:.1}%)", downloaded as f64 / t as f64 * 100.0)
+                }
+                _ => status,
+            }
         };
         let eta = match total {
             Some(t) if t > downloaded => format_eta(t - downloaded, speed),
@@ -1286,6 +1371,7 @@ fn start_download(item: DownloadItem) {
                         total,
                         speed,
                         status: status.to_string(),
+                        segments: Vec::new(),
                     },
                 );
             }
@@ -1345,7 +1431,14 @@ fn start_download(item: DownloadItem) {
             Ok(p) => {
                 if let Ok(store) = app.store.lock() {
                     let _ = store.update_probe(item.id, p.content_length, p.resumable);
+                    if let Some(name) = &p.file_name {
+                        let clean = jdm_core::sanitize_file_name(name);
+                        if clean != item.file_name {
+                            let _ = store.update_file_name(item.id, &clean);
+                        }
+                    }
                 }
+                app.refresh_items();
             }
             Err(jdm_engine::EngineError::Http { status, .. }) if status == 401 || status == 407 => {
                 set_live(item.downloaded, item.size, 0.0, "Authentication required");
@@ -1366,23 +1459,41 @@ fn start_download(item: DownloadItem) {
             }
         }
         let app2 = Arc::clone(&app);
-        let result = jdm_engine::download(&item.url, &dest, &opts, |downloaded, total, speed| {
+        let result = jdm_engine::download_ex(&item.url, &dest, &opts, |info| {
             if let Ok(mut live) = app2.live.lock() {
                 live.insert(
                     id,
                     LiveProgress {
-                        downloaded,
-                        total,
-                        speed,
+                        downloaded: info.downloaded,
+                        total: info.total,
+                        speed: info.speed,
                         status: "Downloading".into(),
+                        segments: info.segments,
                     },
                 );
             }
         });
         match result {
             Ok(out) => {
-                set_live(out.downloaded, out.total, 0.0, "Complete");
+                let total = out.total.or(Some(out.downloaded));
+                if let Ok(mut live) = app.live.lock() {
+                    let segs = live
+                        .get(&id)
+                        .map(|l| l.segments.clone())
+                        .unwrap_or_default();
+                    live.insert(
+                        id,
+                        LiveProgress {
+                            downloaded: out.downloaded,
+                            total,
+                            speed: 0.0,
+                            status: "Complete".into(),
+                            segments: segs,
+                        },
+                    );
+                }
                 if let Ok(store) = app.store.lock() {
+                    let _ = store.update_probe(item.id, total, out.resumable);
                     let _ =
                         store.update_progress(item.id, out.downloaded, DownloadStatus::Complete);
                 }

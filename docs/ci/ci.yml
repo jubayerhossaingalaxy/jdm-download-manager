@@ -46,9 +46,9 @@ jobs:
       - name: Install Inno Setup
         shell: pwsh
         run: choco install innosetup --no-progress -y
-      - name: Build JDM.exe + JDM-Setup.exe v0.5.0 (unsigned, SHA-256 printed)
+      - name: Build JDM.exe + JDM-Setup.exe v0.5.1 (unsigned, SHA-256 printed)
         shell: pwsh
-        run: pwsh installer/build.ps1 -Version 0.5.0
+        run: pwsh installer/build.ps1 -Version 0.5.1
       - name: Visual regression screenshot (JDM only)
         shell: pwsh
         run: |

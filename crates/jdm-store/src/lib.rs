@@ -96,6 +96,13 @@ impl Store {
         Ok(())
     }
 
+    pub fn update_file_name(&self, id: DownloadId, file_name: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE downloads SET file_name=?1 WHERE id=?2",
+            params![file_name, id.0],
+        )?;
+        Ok(())
+    }
     pub fn delete_download(&self, id: DownloadId) -> rusqlite::Result<bool> {
         Ok(self
             .conn

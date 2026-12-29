@@ -1633,20 +1633,47 @@ pub struct DownloadOutcome {
     pub http2: bool,
 }
 
+/// Live progress incl. per-segment (start,end,done) for the UI grid.
+#[derive(Debug, Clone, Default)]
+pub struct ProgressInfo {
+    pub downloaded: u64,
+    pub total: Option<u64>,
+    pub speed: f64,
+    pub segments: Vec<(u64, u64, u64)>,
+}
+/// Download with full progress info (segment grid).
+pub fn download_ex<F>(
+    url: &str,
+    dest: &Path,
+    opts: &DownloadOptions,
+    mut on_progress: F,
+) -> Result<DownloadOutcome>
+where
+    F: FnMut(ProgressInfo),
+{
+    download_with_seg(url, dest, opts, None, |d, t, sp, seg| {
+        on_progress(ProgressInfo {
+            downloaded: d,
+            total: t,
+            speed: sp,
+            segments: seg,
+        })
+    })
+}
 /// Download `url` to `dest`. Progress callback: (downloaded, total, B/s).
-/// Resumes from an existing `.jdmstate` when URL+size match.
 pub fn download<F>(
     url: &str,
     dest: &Path,
     opts: &DownloadOptions,
-    on_progress: F,
+    mut on_progress: F,
 ) -> Result<DownloadOutcome>
 where
     F: FnMut(u64, Option<u64>, f64),
 {
-    download_with(url, dest, opts, None, on_progress)
+    download_with_seg(url, dest, opts, None, |d, t, sp, _| on_progress(d, t, sp))
 }
 
+#[cfg(test)]
 fn download_with<F>(
     url: &str,
     dest: &Path,
@@ -1656,6 +1683,18 @@ fn download_with<F>(
 ) -> Result<DownloadOutcome>
 where
     F: FnMut(u64, Option<u64>, f64),
+{
+    download_with_seg(url, dest, opts, tls, |d, t, sp, _| on_progress(d, t, sp))
+}
+fn download_with_seg<F>(
+    url: &str,
+    dest: &Path,
+    opts: &DownloadOptions,
+    tls: Option<Arc<ClientConfig>>,
+    mut on_progress: F,
+) -> Result<DownloadOutcome>
+where
+    F: FnMut(u64, Option<u64>, f64, Vec<(u64, u64, u64)>),
 {
     let mut ctx = Ctx::from_options(opts, tls);
     ctx.bind_credentials(&parse_url(url)?);
@@ -1693,7 +1732,7 @@ fn download_segmented<F>(
     on_progress: &mut F,
 ) -> Result<DownloadOutcome>
 where
-    F: FnMut(u64, Option<u64>, f64),
+    F: FnMut(u64, Option<u64>, f64, Vec<(u64, u64, u64)>),
 {
     let state_path = state_path_for(dest);
     let mut state = ResumeState::load(&state_path)
@@ -1781,7 +1820,7 @@ where
     loop {
         let running = handles.iter().any(|h| !h.is_finished());
         let now = downloaded.load(Ordering::Relaxed);
-        on_progress(now, Some(total), meter.sample(now));
+        on_progress(now, Some(total), meter.sample(now), state.segments.clone());
         for (i, s) in state.segments.iter_mut().enumerate() {
             s.2 = seg_done[i].load(Ordering::Relaxed);
         }
@@ -1810,7 +1849,12 @@ where
         s.2 = seg_done[i].load(Ordering::Relaxed);
     }
     let final_downloaded = downloaded.load(Ordering::Relaxed);
-    on_progress(final_downloaded, Some(total), meter.current());
+    on_progress(
+        final_downloaded,
+        Some(total),
+        meter.current(),
+        state.segments.clone(),
+    );
     if let Some(e) = first_err {
         let _ = state.save(&state_path);
         return Err(e);
@@ -1839,7 +1883,7 @@ fn download_single<F>(
     on_progress: &mut F,
 ) -> Result<DownloadOutcome>
 where
-    F: FnMut(u64, Option<u64>, f64),
+    F: FnMut(u64, Option<u64>, f64, Vec<(u64, u64, u64)>),
 {
     let (mut resp, _) = request_follow(ctx, "GET", url, None)?;
     if resp.head.status >= 400 {
@@ -1864,7 +1908,18 @@ where
         ctx.throttle(n as u64)?;
         file.write_all(&buf[..n])?;
         downloaded += n as u64;
-        on_progress(downloaded, total, meter.sample(downloaded));
+        on_progress(
+            downloaded,
+            total,
+            meter.sample(downloaded),
+            vec![(
+                0,
+                total
+                    .map(|t| t.saturating_sub(1))
+                    .unwrap_or(downloaded.saturating_sub(1)),
+                downloaded,
+            )],
+        );
     }
     file.flush()?;
     if let Some(total) = total {

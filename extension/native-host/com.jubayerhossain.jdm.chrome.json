@@ -1,6 +1,6 @@
 {
   "allowed_origins": [
-    "chrome-extension://__JDM_EXTENSION_ID__/"
+    "chrome-extension://agalliiflpkaalbonbmklgdkgihbnbgf/"
   ],
   "description": "Jubayer Download Manager native messaging host",
   "name": "com.jubayerhossain.jdm",
