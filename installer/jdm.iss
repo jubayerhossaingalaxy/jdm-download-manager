@@ -365,9 +365,9 @@ begin
        'C:\\Program Files\\Jubayer Download Manager\\jdm-msghost.exe',
        RealPath, True) = 0 then
     Log('JDM: native-host placeholder path not found in ' + FileName);
-  // BUG-UI-23: save as UTF-8 with BOM — the install path may contain
+  // BUG-UI-23: save as UTF-8 — the install path may contain
   // non-ASCII characters and Chrome reads the file as UTF-8.
-  if not SaveStringToUTF8File(FileName, Content, False) then
+  if not SaveStringToFile(FileName, UTF8Encode(Content), False) then
     Log('JDM: could not write ' + FileName + ' after fixing native-host path');
 end;
 
