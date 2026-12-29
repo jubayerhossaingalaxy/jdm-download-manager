@@ -195,6 +195,38 @@
     return envelope("download", payload);
   }
 
+  function cleanNum(v, max) {
+    var n = typeof v === "string" ? Number(v) : v;
+    if (typeof n !== "number" || !isFinite(n) || n < 0) return 0;
+    return Math.min(Math.floor(n), max);
+  }
+
+  // One discovered video format (shared/video-formats.js shape).
+  // Only http/https URLs survive; protected formats keep no URL.
+  function sanitizeFormat(f) {
+    if (!f || typeof f !== "object") return null;
+    var kind = ["direct", "hls", "dash"].indexOf(f.kind) !== -1 ? f.kind : "direct";
+    var url = isHttpUrl(f.url) ? f.url : "";
+    var isProtected = f.protected === true && !url;
+    if (!url && !isProtected) return null;
+    return {
+      itag: cleanNum(f.itag, 100000),
+      kind: kind,
+      url: url,
+      protected: isProtected,
+      mime: typeof f.mime === "string" ? f.mime.slice(0, 128) : "",
+      container: typeof f.container === "string" ? f.container.slice(0, 16) : "",
+      width: cleanNum(f.width, 16384),
+      height: cleanNum(f.height, 16384),
+      fps: cleanNum(f.fps, 240),
+      bitrate: cleanNum(f.bitrate, 1000000000),
+      size: cleanNum(f.size, 1099511627776),
+      hasVideo: f.hasVideo === true,
+      hasAudio: f.hasAudio === true,
+      label: typeof f.label === "string" ? f.label.slice(0, 160) : "",
+    };
+  }
+
   function makeVideoCandidate(fields) {
     fields = fields || {};
     if (!isHttpUrl(fields.pageUrl)) return null;
@@ -202,6 +234,10 @@
     if (isHttpUrl(fields.mediaUrl)) payload.mediaUrl = fields.mediaUrl;
     if (typeof fields.title === "string" && fields.title.trim()) {
       payload.title = fields.title.trim().slice(0, 512);
+    }
+    if (Array.isArray(fields.formats)) {
+      var formats = fields.formats.map(sanitizeFormat).filter(Boolean).slice(0, 80);
+      if (formats.length) payload.formats = formats;
     }
     return envelope("video_candidate", payload);
   }
@@ -224,6 +260,7 @@
     makeGetStatus: makeGetStatus,
     makeDownload: makeDownload,
     makeVideoCandidate: makeVideoCandidate,
+    sanitizeFormat: sanitizeFormat,
   };
 
   global.JDMProtocol = api;

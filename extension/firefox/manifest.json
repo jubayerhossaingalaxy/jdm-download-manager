@@ -20,6 +20,7 @@
       "all_frames": false,
       "js": [
         "shared/protocol.js",
+        "shared/video-formats.js",
         "content.js"
       ],
       "matches": [
@@ -47,5 +48,5 @@
     "activeTab"
   ],
   "short_name": "JDM",
-  "version": "0.6.11"
+  "version": "0.6.20"
 }

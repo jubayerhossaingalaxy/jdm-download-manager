@@ -1,5 +1,5 @@
-; JDM NSIS installer script -- v0.6.19
-; v0.6.19: unpacked extension folders in the install layout.
+; JDM NSIS installer script -- v0.6.20
+; v0.6.20: unpacked extension folders in the install layout.
 ; v0.6.18: locked-driver fix. The WinDivert kernel service keeps
 ; WinDivert64.sys open, so overwriting it on upgrade failed with
 ; "Error opening file for writing" (owner screenshot 2026-12-30).
@@ -22,7 +22,7 @@ Unicode True
 !include "x64.nsh"
 
 !define APP_NAME "Jubayer Download Manager"
-!define APP_VERSION "0.6.19"
+!define APP_VERSION "0.6.20"
 ; SHA-256 of the staged official WinDivert 2.2.2 files (install-layout).
 ; Used to skip a locked driver that is already byte-identical.
 !define HASH_WINDIVERT64_SYS "8DA085332782708D8767BCACE5327A6EC7283C17CFB85E40B03CD2323A90DDC2"

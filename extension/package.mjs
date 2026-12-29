@@ -25,6 +25,7 @@ function build(target, manifestSource) {
     cpSync(join(root, "chrome-edge", file), join(out, file));
   }
   cpSync(join(root, "shared", "protocol.js"), join(out, "shared", "protocol.js"));
+  cpSync(join(root, "shared", "video-formats.js"), join(out, "shared", "video-formats.js"));
   cpSync(join(root, "icons", "icon256.png"), join(out, "icons", "icon256.png"));
   console.log(`built ${out}`);
 }

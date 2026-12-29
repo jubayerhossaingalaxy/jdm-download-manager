@@ -3725,6 +3725,165 @@ unsafe extern "system" fn generic_proc(
 }
 
 // ---------------------------------------------------------------------
+// Video format picker: resolution / size / bitrate / audio-video list
+// sent by the browser extension (YouTube player response, HLS, DASH).
+// ---------------------------------------------------------------------
+
+const ID_VF_LIST: usize = 7300;
+const ID_VF_DOWNLOAD: usize = 7301;
+const ID_VF_CANCEL: usize = 7302;
+static VF_RESULT: Mutex<Option<Option<usize>>> = Mutex::new(None);
+
+/// Modal format list. Returns the chosen index, or None on cancel.
+/// Double-click / Enter downloads the selected format.
+pub unsafe fn show_video_formats(title: &str, labels: &[String]) -> Option<usize> {
+    if labels.is_empty() || GENERIC_OPEN.swap(true, Ordering::Relaxed) {
+        return None;
+    }
+    register_dialog_class(w!("JDMVideoFormats"), Some(video_formats_proc));
+    if let Ok(mut slot) = VF_RESULT.lock() {
+        *slot = None;
+    }
+    let title_w = wide(&format!("Download video - {title}"));
+    let parent = MAIN_HWND();
+    let created = create_window_ex(
+        WINDOW_EX_STYLE(0),
+        w!("JDMVideoFormats"),
+        PCWSTR(title_w.as_ptr()),
+        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        640,
+        460,
+        Some(parent),
+        None,
+        Some(hinstance()),
+        None,
+    );
+    let hwnd = match created {
+        Ok(h) => h,
+        Err(_) => {
+            GENERIC_OPEN.store(false, Ordering::Relaxed);
+            return None;
+        }
+    };
+    label_h(
+        hwnd,
+        &format!("{title}\nChoose a resolution / size to download:"),
+        16,
+        12,
+        592,
+        36,
+    );
+    let list = ctrl(
+        hwnd,
+        w!("LISTBOX"),
+        "",
+        WINDOW_STYLE((LBS_NOTIFY | LBS_HASSTRINGS) as u32) | WS_VSCROLL | WS_BORDER | WS_TABSTOP,
+        ID_VF_LIST,
+        16,
+        56,
+        592,
+        320,
+    );
+    for text in labels {
+        let t = wide(text);
+        send_msg(list, LB_ADDSTRING, None, Some(LPARAM(t.as_ptr() as isize)));
+    }
+    send_msg(list, LB_SETCURSEL, Some(WPARAM(0)), None);
+    let download_btn = ctrl(
+        hwnd,
+        w!("BUTTON"),
+        "Download",
+        WINDOW_STYLE(BS_DEFPUSHBUTTON as u32) | WS_TABSTOP,
+        ID_VF_DOWNLOAD,
+        372,
+        390,
+        110,
+        30,
+    );
+    button(hwnd, "Cancel", ID_VF_CANCEL, 494, 390, 110);
+    let _ = SetFocus(list);
+    let _ = download_btn;
+    if !parent.is_invalid() {
+        let _ = EnableWindow(parent, false);
+    }
+    modal_enter();
+    let mut quit = false;
+    loop {
+        let done = VF_RESULT.lock().map(|r| r.is_some()).unwrap_or(true);
+        if done || !IsWindow(hwnd).as_bool() {
+            break;
+        }
+        let mut msg = MSG::default();
+        let got = GetMessageW(&mut msg, HWND::default(), 0, 0);
+        if got.0 == 0 {
+            quit = true;
+            break;
+        }
+        if got.0 == -1 {
+            break;
+        }
+        if !IsDialogMessageW(hwnd, &msg).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    modal_leave();
+    if !parent.is_invalid() {
+        let _ = EnableWindow(parent, true);
+        let _ = SetForegroundWindow(parent);
+    }
+    if IsWindow(hwnd).as_bool() {
+        let _ = DestroyWindow(hwnd);
+    }
+    GENERIC_OPEN.store(false, Ordering::Relaxed);
+    if quit {
+        PostQuitMessage(0);
+    }
+    VF_RESULT.lock().ok().and_then(|mut r| r.take()).flatten()
+}
+
+unsafe fn video_formats_finish(hwnd: HWND, choice: Option<usize>) {
+    if let Ok(mut slot) = VF_RESULT.lock() {
+        *slot = Some(choice);
+    }
+    let _ = DestroyWindow(hwnd);
+}
+
+unsafe extern "system" fn video_formats_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_COMMAND => {
+            let id = wparam.0 & 0xffff;
+            let notify = (wparam.0 >> 16) & 0xffff;
+            // LBN_DBLCLK = 2
+            if id == ID_VF_DOWNLOAD || id == 1 || (id == ID_VF_LIST && notify == 2) {
+                let sel = send_msg(dlg_item(hwnd, ID_VF_LIST), LB_GETCURSEL, None, None).0;
+                video_formats_finish(hwnd, if sel >= 0 { Some(sel as usize) } else { None });
+            } else if id == ID_VF_CANCEL || id == 2 {
+                video_formats_finish(hwnd, None);
+            } else {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            video_formats_finish(hwnd, None);
+            LRESULT(0)
+        }
+        WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORBTN | WM_CTLCOLORLISTBOX => {
+            ctl_color(msg, wparam, lparam)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+// ---------------------------------------------------------------------
 // Phase 3: Queue Properties (catalog #10)
 // ---------------------------------------------------------------------
 

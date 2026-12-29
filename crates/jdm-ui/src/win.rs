@@ -3938,6 +3938,39 @@ fn queue_auth_prompt(id: i64, url: &str, proxy: bool) {
     };
 }
 
+/// HLS/DASH detection: fragment marker set by the video picker
+/// (`#jdm-hls`, `#jdm-dash-<bandwidth>`), or a manifest URL shape.
+fn media_kind(url: &str) -> Option<&'static str> {
+    let lower = url.to_ascii_lowercase();
+    if lower.contains("#jdm-hls")
+        || lower
+            .split(['?', '#'])
+            .next()
+            .is_some_and(|p| p.ends_with(".m3u8"))
+    {
+        Some("hls")
+    } else if lower.contains("#jdm-dash")
+        || lower
+            .split(['?', '#'])
+            .next()
+            .is_some_and(|p| p.ends_with(".mpd"))
+    {
+        Some("dash")
+    } else {
+        None
+    }
+}
+
+fn dash_bandwidth_cap(url: &str) -> Option<u64> {
+    let marker = "#jdm-dash-";
+    let at = url.find(marker)? + marker.len();
+    let digits: String = url[at..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse::<u64>().ok().filter(|n| *n > 0)
+}
+
 fn start_download(item: DownloadItem) {
     let app = state();
     let id = item.id.0;
@@ -4028,12 +4061,32 @@ fn start_download(item: DownloadItem) {
             username: adapter.auth.as_ref().map(|c| c.username.clone()),
             password: adapter.auth.as_ref().map(|c| c.password.clone()),
             speed_limit_bps: adapter.speed_limit_bps,
+            referer: item.referer.clone(),
+            max_bandwidth_bps: dash_bandwidth_cap(&item.url),
             // R9 (SEC-12): the saved User-Agent reaches the engine.
             user_agent: adapter.user_agent.clone(),
             ..Default::default()
         };
         set_live(item.downloaded, item.size, 0.0, "Probing");
-        match jdm_engine::probe_with_options(&item.url, &opts) {
+        // HLS/DASH manifests are not probed as files (the manifest
+        // itself would rename/size the download); the media engine
+        // fetches and parses them directly.
+        let probe_result = if media_kind(&item.url).is_some() {
+            Ok(jdm_engine::ProbeResult {
+                status: 200,
+                final_url: item.url.clone(),
+                content_length: None,
+                accept_ranges: false,
+                resumable: false,
+                file_name: None,
+                content_type: None,
+                http2: false,
+                validator: None,
+            })
+        } else {
+            jdm_engine::probe_with_options(&item.url, &opts)
+        };
+        match probe_result {
             Ok(p) => {
                 if let Ok(store) = app.store.lock() {
                     let _ = store.update_probe(item.id, p.content_length, p.resumable);
@@ -4065,7 +4118,7 @@ fn start_download(item: DownloadItem) {
             }
         }
         let app2 = Arc::clone(&app);
-        let result = jdm_engine::download_ex(&item.url, &dest, &opts, |info| {
+        let progress = |info: jdm_engine::ProgressInfo| {
             if let Ok(mut live) = app2.live.lock() {
                 live.insert(
                     id,
@@ -4078,7 +4131,12 @@ fn start_download(item: DownloadItem) {
                     },
                 );
             }
-        });
+        };
+        let result = match media_kind(&item.url) {
+            Some("hls") => jdm_engine::download_hls_ex(&item.url, &dest, &opts, progress),
+            Some("dash") => jdm_engine::download_dash_ex(&item.url, &dest, &opts, progress),
+            _ => jdm_engine::download_ex(&item.url, &dest, &opts, progress),
+        };
         match result {
             Ok(out) => {
                 let total = out.total.or(Some(out.downloaded));
@@ -4154,6 +4212,90 @@ fn start_download(item: DownloadItem) {
 /// consumes them every timer tick and deletes each file after it has
 /// been handled. Unparsable or pruned files are dropped so they are
 /// never retried forever (pure parsing/scan logic: `crate::spool`).
+/// Browser video panel / context menu: show the format picker
+/// (resolution, size, bitrate, audio/video) and download the chosen
+/// format. Video-only adaptive formats also queue the best audio
+/// companion as a second file (no muxer is bundled). Protected
+/// formats are listed but cannot be downloaded.
+unsafe fn handle_video_candidate(
+    page_url: String,
+    media_url: Option<String>,
+    title: Option<String>,
+    formats: Vec<jdm_msghost::VideoFormat>,
+) {
+    let title = title.unwrap_or_else(|| "Video".to_string());
+    if formats.is_empty() {
+        // No format list (older extension / plain media element):
+        // a directly downloadable media URL still becomes a download.
+        if let Some(media) = media_url.filter(|u| jdm_msghost::valid_download_url(u)) {
+            let mut opts = AddOptions {
+                prompt: false,
+                ..Default::default()
+            };
+            opts.description = title;
+            opts.referer = Some(page_url);
+            add_download_with(&media, &opts);
+        } else {
+            message(
+                MAIN_HWND(),
+                "Download video",
+                "No downloadable formats were found on this page.\nOpen the video page, start playback, then click the JDM panel again.",
+            );
+        }
+        return;
+    }
+    let labels: Vec<String> = formats
+        .iter()
+        .map(crate::spool::format_display_label)
+        .collect();
+    let Some(choice) = dialogs::show_video_formats(&title, &labels) else {
+        return;
+    };
+    let Some(chosen) = formats.get(choice) else {
+        return;
+    };
+    if chosen.protected || chosen.url.is_empty() {
+        message(
+            MAIN_HWND(),
+            "Download video",
+            "This format is protected by the site and cannot be downloaded directly.\nChoose a format without the \"protected\" mark.",
+        );
+        return;
+    }
+    let queue = |f: &jdm_msghost::VideoFormat, suffix: &str| {
+        // Manifest kind rides in the URL fragment (engine strips it);
+        // DASH also carries the bandwidth cap of the chosen
+        // representation so the picker choice is honoured on resume.
+        let url = match f.kind.as_str() {
+            "hls" => format!("{}#jdm-hls", f.url),
+            "dash" => format!("{}#jdm-dash-{}", f.url, f.bitrate),
+            _ => f.url.clone(),
+        };
+        let mut opts = AddOptions {
+            prompt: false,
+            ..Default::default()
+        };
+        opts.file_name = Some(crate::spool::video_file_name(
+            &format!("{title}{suffix}"),
+            f,
+        ));
+        opts.description = page_url.clone();
+        opts.referer = Some(page_url.clone());
+        opts.category = Some(if f.has_video { "Video" } else { "Music" }.to_string());
+        add_download_with(&url, &opts)
+    };
+    if queue(chosen, "") && chosen.has_video && !chosen.has_audio {
+        // Adaptive video-only: queue the best audio companion too.
+        if let Some(audio) = formats
+            .iter()
+            .filter(|f| !f.has_video && f.has_audio && !f.url.is_empty() && !f.protected)
+            .max_by_key(|f| f.bitrate)
+        {
+            queue(audio, "");
+        }
+    }
+}
+
 unsafe fn drain_spool() {
     let dir = jdm_msghost::default_spool_dir();
     let now = std::time::SystemTime::now()
@@ -4185,23 +4327,12 @@ unsafe fn drain_spool() {
             }
             Some(crate::spool::SpoolRecord::VideoCandidate {
                 page_url,
-                media_url: Some(media),
+                media_url,
                 title,
+                formats,
             }) => {
-                // Only a directly downloadable media URL becomes a
-                // download; the page alone is not a download.
-                if jdm_msghost::valid_download_url(&media) {
-                    let mut opts = AddOptions {
-                        prompt: false,
-                        ..Default::default()
-                    };
-                    opts.description = title.unwrap_or_else(|| page_url.clone());
-                    opts.referer = Some(page_url);
-                    add_download_with(&media, &opts);
-                }
+                handle_video_candidate(page_url, media_url, title, formats);
             }
-            // video candidate without a media URL: nothing to add.
-            Some(crate::spool::SpoolRecord::VideoCandidate { .. }) => {}
             None => {}
         }
         // Handled (added, dropped or unparsable): never seen again.

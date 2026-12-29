@@ -43,6 +43,27 @@ pub struct DownloadRequest {
     pub explicit: bool,
 }
 
+/// One discovered video format (extension shared/video-formats.js).
+/// `url` is empty only for protected formats (signature cipher),
+/// which are listed in the app but cannot be downloaded directly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoFormat {
+    pub itag: i64,
+    pub kind: String, // direct | hls | dash
+    pub url: String,
+    pub protected: bool,
+    pub mime: String,
+    pub container: String,
+    pub width: i64,
+    pub height: i64,
+    pub fps: i64,
+    pub bitrate: i64,
+    pub size: i64,
+    pub has_video: bool,
+    pub has_audio: bool,
+    pub label: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     Ping,
@@ -53,6 +74,7 @@ pub enum Request {
         page_url: String,
         media_url: Option<String>,
         title: Option<String>,
+        formats: Vec<VideoFormat>,
     },
 }
 
@@ -146,6 +168,87 @@ fn parse_download(obj: &Value) -> Result<DownloadRequest, ProtocolError> {
     })
 }
 
+fn bounded_i64(obj: &Value, key: &str, max: i64) -> i64 {
+    obj.get(key)
+        .and_then(Value::as_i64)
+        .filter(|n| *n >= 0)
+        .map(|n| n.min(max))
+        .unwrap_or(0)
+}
+
+fn parse_formats(payload: &Value) -> Result<Vec<VideoFormat>, ProtocolError> {
+    let Some(items) = payload.get("formats") else {
+        return Ok(Vec::new());
+    };
+    let items = items
+        .as_arr()
+        .ok_or(ProtocolError::InvalidField("formats"))?;
+    if items.len() > 80 {
+        return Err(ProtocolError::InvalidField("formats"));
+    }
+    let mut out = Vec::new();
+    for item in items {
+        let kind = item.get("kind").and_then(Value::as_str).unwrap_or("direct");
+        if !matches!(kind, "direct" | "hls" | "dash") {
+            continue;
+        }
+        let url = item.get("url").and_then(Value::as_str).unwrap_or("");
+        let protected = item
+            .get("protected")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if url.is_empty() {
+            if !protected {
+                continue;
+            }
+        } else if !valid_download_url(url) {
+            continue; // drop junk entries, keep the rest of the list
+        }
+        out.push(VideoFormat {
+            itag: bounded_i64(item, "itag", 100_000),
+            kind: kind.to_string(),
+            url: url.to_string(),
+            protected: protected && url.is_empty(),
+            mime: opt_string(item, "mime", 128)?.unwrap_or_default(),
+            container: opt_string(item, "container", 16)?.unwrap_or_default(),
+            width: bounded_i64(item, "width", 16384),
+            height: bounded_i64(item, "height", 16384),
+            fps: bounded_i64(item, "fps", 240),
+            bitrate: bounded_i64(item, "bitrate", 1_000_000_000),
+            size: bounded_i64(item, "size", 1_099_511_627_776),
+            has_video: item
+                .get("hasVideo")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            has_audio: item
+                .get("hasAudio")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            label: opt_string(item, "label", 160)?.unwrap_or_default(),
+        });
+    }
+    Ok(out)
+}
+
+fn format_value(f: &VideoFormat) -> Value {
+    Value::Obj(vec![
+        ("itag".into(), Value::Num(f.itag as f64)),
+        ("kind".into(), Value::Str(f.kind.clone())),
+        ("url".into(), Value::Str(f.url.clone())),
+        ("protected".into(), Value::Bool(f.protected)),
+        ("mime".into(), Value::Str(f.mime.clone())),
+        ("container".into(), Value::Str(f.container.clone())),
+        ("width".into(), Value::Num(f.width as f64)),
+        ("height".into(), Value::Num(f.height as f64)),
+        ("fps".into(), Value::Num(f.fps as f64)),
+        ("bitrate".into(), Value::Num(f.bitrate as f64)),
+        ("size".into(), Value::Num(f.size as f64)),
+        ("hasVideo".into(), Value::Bool(f.has_video)),
+        ("hasAudio".into(), Value::Bool(f.has_audio)),
+        ("label".into(), Value::Str(f.label.clone())),
+    ])
+}
+
 /// Parse and validate one message body (JSON text, no length prefix).
 pub fn parse_envelope(body: &str) -> Result<Envelope, ProtocolError> {
     let value = json::parse(body).map_err(|e| ProtocolError::BadJson(e.0))?;
@@ -203,6 +306,7 @@ pub fn parse_envelope(body: &str) -> Result<Envelope, ProtocolError> {
                 page_url,
                 media_url,
                 title: opt_string(&payload, "title", 512)?,
+                formats: parse_formats(&payload)?,
             }
         }
         other => return Err(ProtocolError::UnknownType(other.to_string())),
@@ -372,6 +476,7 @@ impl Handler for SpoolHandler {
                 page_url,
                 media_url,
                 title,
+                formats,
             } => {
                 let mut pairs = vec![("pageUrl".to_string(), Value::Str(page_url.clone()))];
                 if let Some(u) = media_url {
@@ -379,6 +484,12 @@ impl Handler for SpoolHandler {
                 }
                 if let Some(t) = title {
                     pairs.push(("title".to_string(), Value::Str(t.clone())));
+                }
+                if !formats.is_empty() {
+                    pairs.push((
+                        "formats".to_string(),
+                        Value::Arr(formats.iter().map(format_value).collect()),
+                    ));
                 }
                 self.spool(envelope, "video_candidate", &Value::Obj(pairs))?;
                 Ok(vec![("queued".into(), Value::Num(1.0))])
@@ -557,6 +668,19 @@ mod tests {
             Some("https://example.com/a.zip")
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn video_candidate_formats_validated_and_spooled() {
+        let body = r#"{"v":1,"id":"v1","type":"video_candidate","payload":{"pageUrl":"https://www.youtube.com/watch?v=x","title":"Clip","formats":[{"itag":22,"kind":"direct","url":"https://cdn.example/v22.mp4","mime":"video/mp4","container":"mp4","width":1280,"height":720,"fps":30,"bitrate":2000000,"size":30000000,"hasVideo":true,"hasAudio":true,"label":"720p"},{"itag":248,"kind":"direct","url":"","protected":true,"height":1080,"hasVideo":true},{"kind":"direct","url":"javascript:alert(1)","height":9999}]}}"#;
+        let env = parse_envelope(body).unwrap();
+        let Request::VideoCandidate { formats, .. } = &env.request else {
+            panic!("wrong request");
+        };
+        assert_eq!(formats.len(), 2, "junk format dropped");
+        assert_eq!(formats[0].height, 720);
+        assert_eq!(formats[0].size, 30_000_000);
+        assert!(formats[1].protected && formats[1].url.is_empty());
     }
 
     #[test]

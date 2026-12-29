@@ -26,7 +26,7 @@
 
 use crate::{
     parse_url, request_follow, resolve_url, Ctx, DownloadOptions, DownloadOutcome, EngineError,
-    Result, SpeedMeter,
+    ProgressInfo, Result, SpeedMeter,
 };
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -3165,4 +3165,45 @@ mod tests_cov {
         .unwrap_err();
         assert!(format!("{err:?}").contains("sidx"), "{err:?}");
     }
+}
+
+/// HLS download with the segmented-progress callback shape the UI
+/// uses for direct downloads (segments stay empty for media).
+pub fn download_hls_ex<F>(
+    url: &str,
+    dest: &Path,
+    opts: &DownloadOptions,
+    mut on_progress: F,
+) -> Result<DownloadOutcome>
+where
+    F: FnMut(ProgressInfo),
+{
+    download_hls(url, dest, opts, |downloaded, total, speed| {
+        on_progress(ProgressInfo {
+            downloaded,
+            total,
+            speed,
+            segments: Vec::new(),
+        })
+    })
+}
+
+/// DASH download with the segmented-progress callback shape.
+pub fn download_dash_ex<F>(
+    url: &str,
+    dest: &Path,
+    opts: &DownloadOptions,
+    mut on_progress: F,
+) -> Result<DownloadOutcome>
+where
+    F: FnMut(ProgressInfo),
+{
+    download_dash(url, dest, opts, |downloaded, total, speed| {
+        on_progress(ProgressInfo {
+            downloaded,
+            total,
+            speed,
+            segments: Vec::new(),
+        })
+    })
 }

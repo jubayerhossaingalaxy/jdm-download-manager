@@ -203,6 +203,7 @@ C:.
     |   |   🎬 content.js
     |   +---🟪 shared
     |   |       🟪 protocol.js
+    |   |       🎬 video-formats.js
     |   \---🎨 icons
     |           🎨 icon256.png
     \---🦊 firefox
@@ -211,5 +212,6 @@ C:.
         |   🎬 content.js
         +---🟪 shared
         |       🟪 protocol.js
+        |       🎬 video-formats.js
         \---🎨 icons
                 🎨 icon256.png

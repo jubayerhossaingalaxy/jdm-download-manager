@@ -223,8 +223,19 @@ chrome.contextMenus.onClicked.addListener(function (info, tab) {
       explicit: true,
     }).catch(function () { pingHost(); });
   } else if (info.menuItemId === "jdm-download-page-media") {
-    var message = P.makeVideoCandidate({ pageUrl: pageUrl, title: tab && tab.title });
-    if (message) sendToHost(message).catch(function () { pingHost(); });
+    // Only the content script can read the page's player data, so
+    // ask it to collect formats; fall back to a bare candidate.
+    var fallback = function () {
+      var message = P.makeVideoCandidate({ pageUrl: pageUrl, title: tab && tab.title });
+      if (message) sendToHost(message).catch(function () { pingHost(); });
+    };
+    if (tab && tab.id && chrome.tabs && chrome.tabs.sendMessage) {
+      chrome.tabs.sendMessage(tab.id, { kind: "jdm-collect-video" }, function (reply) {
+        if (chrome.runtime.lastError || !reply || !reply.ok) fallback();
+      });
+    } else {
+      fallback();
+    }
   }
 });
 
@@ -238,6 +249,7 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
       pageUrl: pageUrl,
       mediaUrl: request.mediaUrl,
       title: request.title,
+      formats: request.formats,
     });
     if (!videoMsg) {
       sendResponse({ ok: false, error: "no downloadable video found" });

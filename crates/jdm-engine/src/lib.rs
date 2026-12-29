@@ -38,8 +38,8 @@ mod media;
 mod sysproxy;
 
 pub use media::{
-    download_dash, download_hls, parse_dash, parse_hls, DashManifest, DashSegment, DashSegmentBase,
-    HlsKey, HlsPlaylist, HlsSegment, HlsVariant,
+    download_dash, download_dash_ex, download_hls, download_hls_ex, parse_dash, parse_hls,
+    DashManifest, DashSegment, DashSegmentBase, HlsKey, HlsPlaylist, HlsSegment, HlsVariant,
 };
 pub use sysproxy::system_proxy_for;
 
