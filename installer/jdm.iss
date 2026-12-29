@@ -348,15 +348,17 @@ end;
 // extension\native-host\*.json) to the actual install folder, JSON-escaped.
 procedure RewriteNativeHostJson(const FileName: String);
 var
+  Raw: AnsiString;
   Content, RealPath: String;
 begin
   if not FileExists(FileName) then
     Exit;
-  if not LoadStringFromFile(FileName, Content) then
+  if not LoadStringFromFile(FileName, Raw) then
   begin
     Log('JDM: could not read ' + FileName + ' to fix native-host path');
     Exit;
   end;
+  Content := String(Raw);
   RealPath := ExpandConstant('{app}\{#MyMsgHostExeName}');
   StringChangeEx(RealPath, '\', '\\', True);
   if StringChangeEx(Content,
@@ -367,27 +369,6 @@ begin
   // non-ASCII characters and Chrome reads the file as UTF-8.
   if not SaveStringToUTF8File(FileName, Content, False) then
     Log('JDM: could not write ' + FileName + ' after fixing native-host path');
-end;
-
-// BUG-UI-24: remove the HKCU native-host keys the app itself writes on
-// first run (the installer only writes HKLM; per-user keys belong to
-// the uninstaller).
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-var
-  I: Integer;
-  Users: String;
-begin
-  if CurUninstallStep = usUninstall then
-  begin
-    // Delete for the current user; other profiles keep theirs (each
-    // user's JDM removes its own keys on its own uninstall).
-    RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER,
-      'Software\Google\Chrome\NativeMessagingHosts\{#MyNativeHostName}');
-    RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER,
-      'Software\Microsoft\Edge\NativeMessagingHosts\{#MyNativeHostName}');
-    RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER,
-      'Software\Mozilla\NativeMessagingHosts\{#MyNativeHostName}');
-  end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -407,9 +388,19 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
+  begin
     // Before files are deleted: stop + delete the driver service so the
     // .sys is not locked / left registered pointing at a removed folder.
     RemoveWinDivertDriver;
+    // BUG-UI-24: remove HKCU native-host keys the app writes on first run
+    // (installer writes HKLM; per-user keys belong to the uninstaller).
+    RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER,
+      'Software\Google\Chrome\NativeMessagingHosts\{#MyNativeHostName}');
+    RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER,
+      'Software\Microsoft\Edge\NativeMessagingHosts\{#MyNativeHostName}');
+    RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER,
+      'Software\Mozilla\NativeMessagingHosts\{#MyNativeHostName}');
+  end;
   if CurUninstallStep = usPostUninstall then
   begin
     // Settings/history live in %APPDATA%\JDM, spool in %LOCALAPPDATA%\JDM.
