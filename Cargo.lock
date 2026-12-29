@@ -202,25 +202,25 @@ dependencies = [
 
 [[package]]
 name = "jdm-app"
-version = "0.6.18"
+version = "0.6.19"
 dependencies = [
  "jdm-ui",
 ]
 
 [[package]]
 name = "jdm-components"
-version = "0.6.18"
+version = "0.6.19"
 dependencies = [
  "jdm-core",
 ]
 
 [[package]]
 name = "jdm-core"
-version = "0.6.18"
+version = "0.6.19"
 
 [[package]]
 name = "jdm-engine"
-version = "0.6.18"
+version = "0.6.19"
 dependencies = [
  "jdm-core",
  "rcgen",
@@ -230,19 +230,19 @@ dependencies = [
 
 [[package]]
 name = "jdm-license"
-version = "0.6.18"
+version = "0.6.19"
 
 [[package]]
 name = "jdm-msghost"
-version = "0.6.18"
+version = "0.6.19"
 
 [[package]]
 name = "jdm-netmon"
-version = "0.6.18"
+version = "0.6.19"
 
 [[package]]
 name = "jdm-store"
-version = "0.6.18"
+version = "0.6.19"
 dependencies = [
  "jdm-core",
  "rusqlite",
@@ -250,7 +250,7 @@ dependencies = [
 
 [[package]]
 name = "jdm-ui"
-version = "0.6.18"
+version = "0.6.19"
 dependencies = [
  "jdm-core",
  "jdm-engine",
@@ -262,7 +262,7 @@ dependencies = [
 
 [[package]]
 name = "jdm-update"
-version = "0.6.18"
+version = "0.6.19"
 dependencies = [
  "jdm-license",
 ]

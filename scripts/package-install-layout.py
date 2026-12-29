@@ -193,6 +193,30 @@ def crx3(zip_data, key_path):
 
 def extensions(missing):
     chrome = ROOT / "extension/dist/chrome-edge"; firefox = ROOT / "extension/dist/firefox"
+    # Owner could not find the extension in the installed folder
+    # (2026-12-30): ship the unpacked folders beside JDM.exe too, so
+    # Load unpacked / Load Temporary Add-on can point straight at
+    # extension/chrome-edge or extension/firefox. Help > Open
+    # extension folder opens this directory in Explorer.
+    for src, name in [(chrome, "chrome-edge"), (firefox, "firefox")]:
+        dst = STAGE / "extension" / name
+        if dst.exists(): shutil.rmtree(dst)
+        shutil.copytree(src, dst)
+    write(STAGE / "extension/README.txt",
+          "JDM browser extension (unpacked)\n"
+          "================================\n\n"
+          "Chrome / Edge / Brave / Opera:\n"
+          "  1. Open chrome://extensions (or edge://extensions).\n"
+          "  2. Turn on Developer mode.\n"
+          "  3. Click \"Load unpacked\" and select the chrome-edge folder\n"
+          "     next to this file.\n\n"
+          "Firefox:\n"
+          "  1. Open about:debugging#/runtime/this-firefox.\n"
+          "  2. Click \"Load Temporary Add-on...\" and select\n"
+          "     firefox\\manifest.json next to this file.\n"
+          "  (Or install jdmfirefox.xpi from the JDM folder.)\n\n"
+          "Clicking the extension icon toggles capture: a red cross\n"
+          "means capture is off; click again to turn it back on.\n")
     key = pathlib.Path(os.environ.get("JDM_EXT_KEY", pathlib.Path.home() / "workspace/jdm-extension-signing-key.pem"))
     if key.exists():
         data = crx3(zip_bytes(chrome), key)
@@ -263,13 +287,28 @@ def data_files():
 
 def expected():
     names = []
+    section = ""
     for line in (ROOT / "docs/JDM-FULL-TREE-COLOR.txt").read_text().splitlines():
+        if re.search(r"(?:\+---|\\---).*Languages\s*$", line):
+            section = "Languages"; continue
+        if re.search(r"(?:\+---|\\---).*Toolbar\s*$", line):
+            section = "Toolbar"; continue
+        if re.search(r"(?:\+---|\\---).*extension\s*$", line):
+            section = "extension"; continue
+        # extension/chrome-edge, extension/firefox, extension/*/shared,
+        # extension/*/icons sub-headings inside the extension section.
+        sub = re.search(r"(?:\+---|\\---)\s*\S*\s*(chrome-edge|firefox|shared|icons)\s*$", line)
+        if section.startswith("extension") and sub:
+            name = sub.group(1)
+            if name in ("chrome-edge", "firefox"):
+                section = f"extension/{name}"
+            else:
+                section = f"{section.split('/shared')[0].split('/icons')[0]}/{name}"
+            continue
         m = re.search(r"([A-Za-z0-9_.\-]+\.[A-Za-z0-9]+)(?:\s+<-|$)", line)
         if not m: continue
-        if "Languages" in line or re.search(r"\|\s+\S+\s{5}", line):
-            names.append("Languages/" + m.group(1))
-        elif line.startswith("        "):
-            names.append("Toolbar/" + m.group(1))
+        if section:
+            names.append(f"{section}/{m.group(1)}")
         else:
             names.append(m.group(1))
     return names

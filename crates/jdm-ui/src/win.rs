@@ -145,6 +145,7 @@ const ID_CTX_FOLDER: usize = 235;
 const ID_CONTACT_US: usize = 236;
 const ID_ORDER_ONLINE: usize = 237;
 const ID_BROWSER_EXT: usize = 238;
+const ID_OPEN_EXT_FOLDER: usize = 239;
 /// Project page of the owner's repository (own project, public).
 pub(crate) const HOMEPAGE_URL: &str =
     "https://github.com/jubayerhossaingalaxy/jdm-download-manager";
@@ -863,6 +864,38 @@ fn load_browser_state() -> crate::browser_detect::BrowserIntegrationState {
 fn save_browser_state(state: &crate::browser_detect::BrowserIntegrationState) {
     let _ = std::fs::create_dir_all(data_dir());
     let _ = std::fs::write(browser_state_path(), state.generate());
+}
+
+/// Help > Open extension folder: open <exe_dir>/extension in
+/// Explorer. The unpacked chrome-edge/firefox folders ship in the
+/// install layout (v0.6.19) because the owner could not find the
+/// extension inside the installed folder.
+unsafe fn open_extension_folder(hwnd: HWND) {
+    let folder = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("extension")))
+        .unwrap_or_default();
+    if folder.exists() {
+        let w = wide(&folder.to_string_lossy());
+        let _ = windows::Win32::UI::Shell::ShellExecuteW(
+            hwnd,
+            w!("open"),
+            PCWSTR(w.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+        startup_log("help: extension folder opened");
+    } else {
+        message_error(
+            hwnd,
+            "JDM browser extension",
+            &format!(
+                "Extension folder not found:\n{}\nReinstall JDM v0.6.19 or newer.",
+                folder.display()
+            ),
+        );
+    }
 }
 
 /// Manual only (Help > Browser extension, v0.6.17): detect browsers, register the native host
@@ -2392,6 +2425,7 @@ unsafe fn build_menu() -> HMENU {
     item(help, ID_HELP_GRABBER, "Grabber Help");
     item(help, ID_TIPS, "Tip of the Day...");
     item(help, ID_BROWSER_EXT, "Browser extension...");
+    item(help, ID_OPEN_EXT_FOLDER, "Open extension folder");
     sep(help);
     item(help, ID_HOMEPAGE, "JDM Home Page");
     sep(help);
@@ -6149,6 +6183,7 @@ pub(crate) unsafe fn on_command(hwnd: HWND, id: usize) {
         ID_CTX_FOLDER => open_selected(2),
         ID_TIPS => show_tip_of_day(),
         ID_BROWSER_EXT => maybe_browser_install_prompt(true),
+        ID_OPEN_EXT_FOLDER => open_extension_folder(hwnd),
         ID_SCHEDULER => dialogs::show_scheduler(),
         ID_GRABBER => dialogs::show_grabber(),
         ID_OPTIONS => dialogs::show_options(),

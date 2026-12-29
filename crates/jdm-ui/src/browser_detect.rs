@@ -43,6 +43,10 @@ pub struct BrowserDef {
     pub native_host_key: &'static str,
     /// Packaged extension file beside JDM.exe.
     pub package_file: &'static str,
+    /// Unpacked extension folder under <exe_dir>/extension (owner
+    /// could not find the extension, 2026-12-30: the folders now ship
+    /// in the install layout for Load unpacked).
+    pub unpacked_dir: &'static str,
     /// The browser's own extensions page (Chromium family).
     pub extensions_page: Option<&'static str>,
 }
@@ -58,6 +62,7 @@ pub const BROWSERS: &[BrowserDef] = &[
         ],
         native_host_key: r"Software\Google\Chrome\NativeMessagingHosts\com.jubayerhossain.jdm",
         package_file: "JDMChromeExt.crx",
+        unpacked_dir: "chrome-edge",
         extensions_page: Some("chrome://extensions"),
     },
     BrowserDef {
@@ -67,6 +72,7 @@ pub const BROWSERS: &[BrowserDef] = &[
         rel_candidates: &[r"Microsoft\Edge\Application\msedge.exe"],
         native_host_key: r"Software\Microsoft\Edge\NativeMessagingHosts\com.jubayerhossain.jdm",
         package_file: "JDMEdgeExt.crx",
+        unpacked_dir: "chrome-edge",
         extensions_page: Some("edge://extensions"),
     },
     BrowserDef {
@@ -79,6 +85,7 @@ pub const BROWSERS: &[BrowserDef] = &[
         ],
         native_host_key: r"Software\Mozilla\NativeMessagingHosts\com.jubayerhossain.jdm",
         package_file: "jdmfirefox.xpi",
+        unpacked_dir: "firefox",
         extensions_page: None,
     },
     BrowserDef {
@@ -92,6 +99,7 @@ pub const BROWSERS: &[BrowserDef] = &[
         ],
         native_host_key: r"Software\Opera Software\Opera Stable\NativeMessagingHosts\com.jubayerhossain.jdm",
         package_file: "JDMChromeExt.crx",
+        unpacked_dir: "chrome-edge",
         extensions_page: Some("opera://extensions"),
     },
     BrowserDef {
@@ -101,6 +109,7 @@ pub const BROWSERS: &[BrowserDef] = &[
         rel_candidates: &[r"BraveSoftware\Brave-Browser\Application\brave.exe"],
         native_host_key: r"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.jubayerhossain.jdm",
         package_file: "JDMChromeExt.crx",
+        unpacked_dir: "chrome-edge",
         extensions_page: Some("brave://extensions"),
     },
 ];
@@ -161,18 +170,29 @@ pub enum InstallAction {
     OpenExtensionsPage {
         page: &'static str,
         package: PathBuf,
+        /// Unpacked folder to select with "Load unpacked".
+        folder: PathBuf,
     },
     /// Launch Firefox with the .xpi; Firefox shows its own install
     /// confirmation.
-    OpenPackage { package: PathBuf },
+    OpenPackage {
+        package: PathBuf,
+        /// Unpacked folder (firefox/manifest.json inside it).
+        folder: PathBuf,
+    },
 }
 
 pub fn install_action(kind: BrowserKind, exe_dir: &Path) -> InstallAction {
     let d = def(kind);
     let package = exe_dir.join(d.package_file);
+    let folder = exe_dir.join("extension").join(d.unpacked_dir);
     match d.extensions_page {
-        Some(page) => InstallAction::OpenExtensionsPage { page, package },
-        None => InstallAction::OpenPackage { package },
+        Some(page) => InstallAction::OpenExtensionsPage {
+            page,
+            package,
+            folder,
+        },
+        None => InstallAction::OpenPackage { package, folder },
     }
 }
 
@@ -180,9 +200,9 @@ pub fn install_action(kind: BrowserKind, exe_dir: &Path) -> InstallAction {
 pub fn instruction(kind: BrowserKind) -> &'static str {
     match kind {
         BrowserKind::Firefox => {
-            "Install opens Firefox with the JDM add-on; confirm \"Add\" in Firefox."
+            "Install opens Firefox with the JDM add-on; confirm \"Add\" in Firefox. The unpacked folder also opened: about:debugging > Load Temporary Add-on > firefox\\manifest.json."
         }
-        _ => "Install opens the extensions page. Turn on Developer mode, then drag the .crx file shown into the page. Browsers do not allow silent installs outside enterprise policy.",
+        _ => "Install opens the extensions page and the extension folder. Turn on Developer mode, click Load unpacked, and select the chrome-edge folder shown. Browsers do not allow silent installs outside enterprise policy.",
     }
 }
 
@@ -282,15 +302,18 @@ mod tests {
             InstallAction::OpenExtensionsPage {
                 page: "chrome://extensions",
                 package: dir.join("JDMChromeExt.crx"),
+                folder: dir.join("extension").join("chrome-edge"),
             }
         );
         assert_eq!(
             install_action(BrowserKind::Firefox, &dir),
             InstallAction::OpenPackage {
-                package: dir.join("jdmfirefox.xpi")
+                package: dir.join("jdmfirefox.xpi"),
+                folder: dir.join("extension").join("firefox"),
             }
         );
-        assert!(instruction(BrowserKind::Chrome).contains("enterprise policy"));
+        assert!(instruction(BrowserKind::Chrome).contains("Load unpacked"));
+        assert!(instruction(BrowserKind::Firefox).contains("manifest.json"));
     }
 
     #[test]

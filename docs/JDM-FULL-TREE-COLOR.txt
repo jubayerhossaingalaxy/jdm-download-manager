@@ -186,7 +186,7 @@ C:.
 |   💡     tips_tr.txt
 |   💡     tips_vn.txt
 |
-\---Toolbar
++---🎨 Toolbar
         🎨 3d_largeHot_3.bmp
         🎨 3d_largeHot_3_hdpi15.bmp
         🎨 3d_large_3.bmp
@@ -194,3 +194,22 @@ C:.
         🎨 3d_smallHot_3.bmp
         🎨 3d_small_3.bmp
         🎨 3d_style_3.tbi
+|
+\---🧩 extension
+    |   📖 README.txt                <- unpacked install instructions
+    +---🟩 chrome-edge
+    |   |   🟩 manifest.json
+    |   |   🟩 service-worker.js
+    |   |   🎬 content.js
+    |   +---🟪 shared
+    |   |       🟪 protocol.js
+    |   \---🎨 icons
+    |           🎨 icon256.png
+    \---🦊 firefox
+        |   🦊 manifest.json
+        |   🦊 service-worker.js
+        |   🎬 content.js
+        +---🟪 shared
+        |       🟪 protocol.js
+        \---🎨 icons
+                🎨 icon256.png

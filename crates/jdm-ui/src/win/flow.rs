@@ -1334,14 +1334,15 @@ unsafe fn build_browser_install(hwnd: HWND) {
             16,
         );
         let detail = match crate::browser_detect::install_action(browser.kind, exe_dir) {
-            crate::browser_detect::InstallAction::OpenExtensionsPage { package, .. } => {
-                format!(
-                    "Drag this file into the extensions page: {}",
-                    package.display()
-                )
+            crate::browser_detect::InstallAction::OpenExtensionsPage { folder, .. } => {
+                format!("Load unpacked and select this folder: {}", folder.display())
             }
-            crate::browser_detect::InstallAction::OpenPackage { package } => {
-                format!("Opens: {}", package.display())
+            crate::browser_detect::InstallAction::OpenPackage { package, folder } => {
+                format!(
+                    "Opens: {}  (unpacked folder: {})",
+                    package.display(),
+                    folder.display()
+                )
             }
         };
         let _ = ctl(
@@ -1397,14 +1398,31 @@ unsafe extern "system" fn browser_proc(
                 .ok()
                 .and_then(|rows| rows.get(idx).cloned());
             if let Some((browser, exe_dir)) = row {
-                let arg = match crate::browser_detect::install_action(browser.kind, &exe_dir) {
-                    crate::browser_detect::InstallAction::OpenExtensionsPage { page, .. } => {
-                        page.to_string()
-                    }
-                    crate::browser_detect::InstallAction::OpenPackage { package } => {
-                        package.to_string_lossy().to_string()
-                    }
-                };
+                let (arg, folder) =
+                    match crate::browser_detect::install_action(browser.kind, &exe_dir) {
+                        crate::browser_detect::InstallAction::OpenExtensionsPage {
+                            page,
+                            folder,
+                            ..
+                        } => (page.to_string(), folder),
+                        crate::browser_detect::InstallAction::OpenPackage { package, folder } => {
+                            (package.to_string_lossy().to_string(), folder)
+                        }
+                    };
+                // Open the unpacked folder in Explorer too, so the
+                // owner can see/select it for Load unpacked (he could
+                // not find the extension, 2026-12-30).
+                if folder.exists() {
+                    let fw = wide(&folder.to_string_lossy());
+                    let _ = ShellExecuteW(
+                        hwnd,
+                        w!("open"),
+                        PCWSTR(fw.as_ptr()),
+                        PCWSTR::null(),
+                        PCWSTR::null(),
+                        SW_SHOWNORMAL,
+                    );
+                }
                 startup_log(&format!("browser prompt: install clicked {}", browser.name));
                 match std::process::Command::new(&browser.exe_path)
                     .arg(&arg)

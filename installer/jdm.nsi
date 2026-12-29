@@ -1,4 +1,5 @@
-; JDM NSIS installer script -- v0.6.18
+; JDM NSIS installer script -- v0.6.19
+; v0.6.19: unpacked extension folders in the install layout.
 ; v0.6.18: locked-driver fix. The WinDivert kernel service keeps
 ; WinDivert64.sys open, so overwriting it on upgrade failed with
 ; "Error opening file for writing" (owner screenshot 2026-12-30).
@@ -10,7 +11,8 @@
 ; reboot rename (Rename /REBOOTOK).
 ; Built on Linux with makensis (NSIS 3.09):  makensis installer/jdm.nsi
 ; Inno Setup script (jdm.iss) is kept for Windows builds; this NSIS script
-; produces the same install layout from dist/install-layout/JDM (185 files).
+; produces the install layout from dist/install-layout/JDM, including
+; unpacked extension/chrome-edge and extension/firefox folders.
 ; Unsigned build: Windows SmartScreen will warn (More info -> Run anyway).
 ; Clean-room: own name/icon/words; no IDM installer assets are used.
 
@@ -20,7 +22,7 @@ Unicode True
 !include "x64.nsh"
 
 !define APP_NAME "Jubayer Download Manager"
-!define APP_VERSION "0.6.18"
+!define APP_VERSION "0.6.19"
 ; SHA-256 of the staged official WinDivert 2.2.2 files (install-layout).
 ; Used to skip a locked driver that is already byte-identical.
 !define HASH_WINDIVERT64_SYS "8DA085332782708D8767BCACE5327A6EC7283C17CFB85E40B03CD2323A90DDC2"
@@ -131,7 +133,8 @@ Section "${APP_NAME} (main program)" SecMain
   ; Unlock everything first: running JDM + WinDivert service hold the
   ; exe/dll/sys files open (the v0.6.17 upgrade failure).
   Call StopJdmAndWinDivert
-  ; Full install layout: 185 staged files (exe/dll/help/Languages/Toolbar).
+  ; Full install layout: staged files (exe/dll/help/Languages/Toolbar/
+  ; extension/chrome-edge + extension/firefox unpacked folders).
   ; SetOverwrite try: a file that is still locked is skipped instead of
   ; aborting the whole install. Driver files are excluded here and
   ; installed by the macro below with hash-skip + reboot fallback.
@@ -263,6 +266,7 @@ Section "Uninstall"
   ; files are never touched.
   RMDir /r "$INSTDIR\Languages"
   RMDir /r "$INSTDIR\Toolbar"
+  RMDir /r "$INSTDIR\extension"
   ; Driver files may still be locked by the kernel: delete on reboot
   ; instead of failing the uninstall.
   Delete /REBOOTOK "$INSTDIR\WinDivert64.sys"
