@@ -17,3 +17,5 @@ lcov.info
 /jdm-main.png
 /jdm-main.diff.png
 tests/visual/output/
+
+!vendor/owner-ui-v0.6.6/*.exe
