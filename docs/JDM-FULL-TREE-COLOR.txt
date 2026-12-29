@@ -205,6 +205,10 @@ C:.
     |   |       🟪 protocol.js
     |   |       🎬 video-formats.js
     |   \---🎨 icons
+    |           🎨 icon16.png
+    |           🎨 icon32.png
+    |           🎨 icon48.png
+    |           🎨 icon128.png
     |           🎨 icon256.png
     \---🦊 firefox
         |   🦊 manifest.json
@@ -214,4 +218,8 @@ C:.
         |       🟪 protocol.js
         |       🎬 video-formats.js
         \---🎨 icons
+                🎨 icon16.png
+                🎨 icon32.png
+                🎨 icon48.png
+                🎨 icon128.png
                 🎨 icon256.png

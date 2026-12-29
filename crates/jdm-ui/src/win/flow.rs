@@ -200,15 +200,27 @@ unsafe fn item(hwnd: HWND, id: usize) -> HWND {
 /// Create a fixed dialog window (caption + system menu) with JDM's icon.
 unsafe fn dialog_box(class: PCWSTR, title: &str, w: i32, h: i32) -> Option<HWND> {
     let title_w = wide(title);
+    // w/h are the CLIENT size the layout coordinates assume; the
+    // outer window must grow by frame + caption or the right/bottom
+    // controls are clipped (owner video 2026-12-30, Download File
+    // Info cut off at the right and bottom edges).
+    let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    let _ = AdjustWindowRectEx(&mut rc, style, false, WINDOW_EX_STYLE(0));
     let hwnd = create_window_ex(
         WINDOW_EX_STYLE(0),
         class,
         PCWSTR(title_w.as_ptr()),
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+        style,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
-        w,
-        h,
+        rc.right - rc.left,
+        rc.bottom - rc.top,
         Some(MAIN_HWND()),
         None,
         Some(hinstance()),
@@ -419,6 +431,15 @@ unsafe fn flow_tail(
     lparam: LPARAM,
 ) -> Option<LRESULT> {
     match msg {
+        WM_ERASEBKGND => {
+            let hdc = HDC(wparam.0 as *mut _);
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            let brush = CreateSolidBrush(hexc(palette().bg));
+            let _ = FillRect(hdc, &rc, brush);
+            let _ = DeleteObject(HGDIOBJ(brush.0));
+            Some(LRESULT(1))
+        }
         WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORBTN | WM_CTLCOLORLISTBOX => {
             Some(ctl_color(msg, wparam, lparam))
         }
@@ -455,7 +476,11 @@ unsafe fn open_built(
         return HWND::default();
     };
     slot.store(hwnd.0 as usize, Ordering::Relaxed);
-    build(hwnd);
+    startup_log(&format!("dialog open: {title} {w}x{h}"));
+    let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build(hwnd)));
+    if built.is_err() {
+        startup_log(&format!("dialog build PANIC: {title} (see crash.log)"));
+    }
     theme_children(hwnd);
     let _ = InvalidateRect(hwnd, None, true);
     hwnd
@@ -511,6 +536,10 @@ static FI_URL_TEXT: Mutex<String> = Mutex::new(String::new());
 /// description, then Download Later / Start Download / Cancel. The
 /// file size is probed in the background and posted back.
 pub(crate) unsafe fn show_file_info(url: &str) {
+    startup_log(&format!(
+        "add-url: opening Download File Info (url {} chars)",
+        url.trim().len()
+    ));
     register_dialog_class(w!("JDMFileInfo"), Some(file_info_proc));
     if let Ok(mut slot) = FI_URL_TEXT.lock() {
         *slot = url.trim().to_string();
@@ -649,7 +678,14 @@ unsafe fn build_file_info(hwnd: HWND) {
     bare_edit(hwnd, "", FI_DESC, 90, 144, 364, 0);
     let size = lbl(hwnd, "", 471, 88, 83, false);
     let _ = SetWindowLongPtrW(size, GWL_ID, FI_SIZE as isize);
-    set_text(size, "probing...");
+    set_text(
+        size,
+        if url.is_empty() {
+            "unknown size"
+        } else {
+            "probing..."
+        },
+    );
     chk(
         hwnd,
         &format!("Remember this path for \"{category}\" category"),
@@ -735,9 +771,24 @@ unsafe extern "system" fn file_info_proc(
     match msg {
         WM_CREATE => {
             let url = FI_URL_TEXT.lock().map(|s| s.clone()).unwrap_or_default();
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                startup_log("add-url: empty/non-http URL, probe skipped");
+                return LRESULT(0);
+            }
             let target = hwnd.0 as usize;
             std::thread::spawn(move || {
-                let bytes = jdm_engine::probe(&url).ok().and_then(|p| p.content_length);
+                let probed = std::panic::catch_unwind(|| jdm_engine::probe(&url));
+                let bytes = match probed {
+                    Ok(Ok(p)) => p.content_length,
+                    Ok(Err(e)) => {
+                        startup_log(&format!("add-url: probe failed: {e}"));
+                        None
+                    }
+                    Err(_) => {
+                        startup_log("add-url: probe PANIC (see crash.log)");
+                        None
+                    }
+                };
                 let raw = match bytes {
                     Some(b) => (b as usize).saturating_add(1),
                     None => 0,
@@ -810,6 +861,11 @@ unsafe extern "system" fn file_info_proc(
                 }
                 FI_LATER | FI_START => {
                     let url = text_of(item(hwnd, FI_URL));
+                    if !(url.starts_with("http://") || url.starts_with("https://")) {
+                        startup_log("add-url: start with empty/non-http URL, dialog kept open");
+                        let _ = SetFocus(item(hwnd, FI_URL));
+                        return LRESULT(0);
+                    }
                     let save = text_of(item(hwnd, FI_SAVE));
                     let (folder, file_name) = match save.rsplit_once('\\') {
                         Some((f, n)) if !f.is_empty() && !n.is_empty() => {

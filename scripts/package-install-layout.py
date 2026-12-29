@@ -198,6 +198,7 @@ def extensions(missing):
     # Load unpacked / Load Temporary Add-on can point straight at
     # extension/chrome-edge or extension/firefox. Help > Open
     # extension folder opens this directory in Explorer.
+    run("node", "extension/validate.mjs", str(chrome), str(firefox))
     for src, name in [(chrome, "chrome-edge"), (firefox, "firefox")]:
         dst = STAGE / "extension" / name
         if dst.exists(): shutil.rmtree(dst)
@@ -209,7 +210,11 @@ def extensions(missing):
           "  1. Open chrome://extensions (or edge://extensions).\n"
           "  2. Turn on Developer mode.\n"
           "  3. Click \"Load unpacked\" and select the chrome-edge folder\n"
-          "     next to this file.\n\n"
+          "     next to this file (the folder that directly contains\n"
+          "     manifest.json -- not this extension folder, not a zip).\n"
+          "  Do NOT drag JDMChromeExt.crx into Chrome: Chrome blocks\n"
+          "  .crx files that are not from the Web Store. Load unpacked\n"
+          "  is the way.\n\n"
           "Firefox:\n"
           "  1. Open about:debugging#/runtime/this-firefox.\n"
           "  2. Click \"Load Temporary Add-on...\" and select\n"
