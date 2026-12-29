@@ -316,7 +316,7 @@ begin
         'continuing without network monitoring');
     if not WizardSilent then
       MsgBox('The WinDivert network-monitor driver could not be started.' +
-             #13#10 + 'JDM is installed and browser extension + clipboard ' +
+             Chr(13) + Chr(10) + 'JDM is installed and browser extension + clipboard ' +
              'capture will work, but network monitoring will be ' +
              'unavailable until the driver problem is fixed (for example ' +
              'by repairing this installation as administrator).',
