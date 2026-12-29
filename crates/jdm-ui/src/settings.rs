@@ -217,7 +217,7 @@ impl Default for UiSettings {
             theme: 0,
             language: "English".into(),
             check_updates: true,
-            show_tips: true,
+            show_tips: false, // off by default; owner v0.6.11 startup hang
             sound_on_complete: true,
             sound_on_error: true,
             hotkey_add: "N".into(),

@@ -271,3 +271,11 @@ never a Linux-only claim.
   zigbuild x64/ARM64 release clean, package 185/190 extra 0.
   Real Windows runtime unverified; owner test + startup.log if it
   still closes.
+- v0.6.12 hotfix (2026-12-29, owner startup.log stopped at
+  "tip of the day: opening"): Tip dialog is now created and shown
+  (centred over main, foreground, Close focused) BEFORE the owner
+  window is disabled; creation failure or panic is caught, logged,
+  and persists show_tips=false instead of leaving a disabled main
+  window with no dialog. Logs: dialog shown / closed / done.
+  show_tips defaults OFF for new installs. 207 tests, clippy Linux
+  clean, zigbuild package 185/190 extra 0. Real Windows unverified.

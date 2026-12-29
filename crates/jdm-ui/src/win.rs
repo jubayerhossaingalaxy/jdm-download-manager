@@ -2528,13 +2528,23 @@ fn show_tip_of_day() {
         .unwrap_or(0);
     loop {
         let text = catalog::tip_of_day(day).message;
-        let next = unsafe { flow::show_tip(&text) };
-        if next {
-            day += 1;
-        } else {
-            break;
+        // Guard: a panic or a failed creation must never take the
+        // main window down with it — log it, turn tips off for good,
+        // and carry on with the app.
+        let result = std::panic::catch_unwind(|| unsafe { flow::show_tip(&text) });
+        match result {
+            Ok(Some(true)) => day += 1,
+            Ok(Some(false)) => break,
+            Ok(None) | Err(_) => {
+                startup_log("tip of the day: failed, disabling tips");
+                let mut s = settings();
+                s.show_tips = false;
+                let _ = save_ui_settings(s);
+                break;
+            }
         }
     }
+    startup_log("tip of the day: done");
 }
 
 unsafe fn on_create(hwnd: HWND) {

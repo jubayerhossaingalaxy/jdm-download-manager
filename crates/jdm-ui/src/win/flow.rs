@@ -28,8 +28,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::{
     add_download_with, app_icon, create_child, create_window_ex, ctl_color, palette,
-    register_dialog_class, send_msg, set_font, settings, wide, AddOptions, HINSTANCE, MAIN_HWND,
-    WINDOW_STYLE,
+    register_dialog_class, send_msg, set_font, settings, startup_log, wide, AddOptions, HINSTANCE,
+    MAIN_HWND, WINDOW_STYLE,
 };
 use crate::settings::Palette;
 
@@ -1046,14 +1046,18 @@ static TIP_WANT_NEXT: AtomicBool = AtomicBool::new(false);
 /// "Tip of the Day": bulb icon, "Did you know..." bar, the tip text,
 /// "Show Tips on Startup", Next Tip / Close. Returns true when the
 /// user asked for the next tip.
-pub(crate) unsafe fn show_tip(tip_text: &str) -> bool {
+/// Returns None when the dialog could not be created/shown, so the
+/// caller can disable tips instead of leaving a disabled main window
+/// with no visible dialog (owner v0.6.11 startup.log stopped here).
+pub(crate) unsafe fn show_tip(tip_text: &str) -> Option<bool> {
     register_dialog_class(w!("JDMTip"), Some(tip_proc));
     TIP_WANT_NEXT.store(false, Ordering::Relaxed);
     if let Ok(mut slot) = TIP_TEXT_SLOT.lock() {
         *slot = tip_text.to_string();
     }
     let main = MAIN_HWND();
-    let _ = EnableWindow(main, false);
+    // Create FIRST, disable the owner only once the dialog really
+    // exists and is visible in front of it.
     let hwnd = open_built(
         &TIP_SLOT,
         w!("JDMTip"),
@@ -1062,10 +1066,30 @@ pub(crate) unsafe fn show_tip(tip_text: &str) -> bool {
         294,
         build_tip,
     );
+    if hwnd.is_invalid() || !IsWindow(hwnd).as_bool() {
+        startup_log("tip of the day: creation FAILED, tips disabled");
+        TIP_SLOT.store(0, Ordering::Relaxed);
+        return None;
+    }
+    // Centre over the main window so it cannot open off-screen or
+    // hidden behind it, then force it visible + foreground.
+    let mut mrc = RECT::default();
+    let mut drc = RECT::default();
+    if GetWindowRect(main, &mut mrc).is_ok() && GetWindowRect(hwnd, &mut drc).is_ok() {
+        let (dw, dh) = (drc.right - drc.left, drc.bottom - drc.top);
+        let x = mrc.left + ((mrc.right - mrc.left) - dw) / 2;
+        let y = mrc.top + ((mrc.bottom - mrc.top) - dh) / 2;
+        let _ = SetWindowPos(hwnd, HWND_TOP, x.max(0), y.max(0), 0, 0, SWP_NOSIZE);
+    }
+    let _ = ShowWindow(hwnd, SW_SHOW);
+    let _ = SetForegroundWindow(hwnd);
+    let _ = SetFocus(item(hwnd, TIP_CLOSE));
+    startup_log("tip of the day: dialog shown");
+    let _ = EnableWindow(main, false);
     // R5 (BUG-FN-29): modal loop guard for the 500 ms timer.
     super::dialogs::modal_enter();
     let mut msg = MSG::default();
-    while TIP_SLOT.load(Ordering::Relaxed) != 0 {
+    while TIP_SLOT.load(Ordering::Relaxed) != 0 && IsWindow(hwnd).as_bool() {
         if !GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
             PostQuitMessage(msg.wParam.0 as i32);
             break;
@@ -1077,7 +1101,9 @@ pub(crate) unsafe fn show_tip(tip_text: &str) -> bool {
     }
     super::dialogs::modal_leave();
     let _ = EnableWindow(main, true);
-    TIP_WANT_NEXT.load(Ordering::Relaxed)
+    let _ = SetForegroundWindow(main);
+    startup_log("tip of the day: dialog closed");
+    Some(TIP_WANT_NEXT.load(Ordering::Relaxed))
 }
 
 unsafe fn build_tip(hwnd: HWND) {
