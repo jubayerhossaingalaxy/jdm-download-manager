@@ -1399,18 +1399,72 @@ const TOOLBAR: [(&str, usize, i32); 11] = [
 // here — no BMP, no third-party assets).
 // ---------------------------------------------------------------------
 
-const TOOLBAR_ICONS: [&[u8]; 11] = [
-    include_bytes!("../../../resources/icons/rendered/toolbar-add-url-38.bgra"),
-    include_bytes!("../../../resources/icons/rendered/toolbar-resume-38.bgra"),
-    include_bytes!("../../../resources/icons/rendered/toolbar-stop-38.bgra"),
-    include_bytes!("../../../resources/icons/rendered/toolbar-stop-all-38.bgra"),
-    include_bytes!("../../../resources/icons/rendered/toolbar-delete-38.bgra"),
-    include_bytes!("../../../resources/icons/rendered/toolbar-delete-completed-38.bgra"),
-    include_bytes!("../../../resources/icons/rendered/toolbar-options-38.bgra"),
-    include_bytes!("../../../resources/icons/rendered/toolbar-scheduler-38.bgra"),
-    include_bytes!("../../../resources/icons/rendered/toolbar-start-queue-38.bgra"),
-    include_bytes!("../../../resources/icons/rendered/toolbar-stop-queue-38.bgra"),
-    include_bytes!("../../../resources/icons/rendered/toolbar-tell-friend-38.bgra"),
+const TOOLBAR_ICONS: [[&[u8]; 11]; 5] = [
+    [
+        include_bytes!("../../../resources/icons/rendered/toolbar-add-url-38-t0.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-resume-38-t0.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-stop-38-t0.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-stop-all-38-t0.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-delete-38-t0.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-delete-completed-38-t0.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-options-38-t0.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-scheduler-38-t0.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-start-queue-38-t0.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-stop-queue-38-t0.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-tell-friend-38-t0.bgra"),
+    ],
+    [
+        include_bytes!("../../../resources/icons/rendered/toolbar-add-url-38-t1.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-resume-38-t1.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-stop-38-t1.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-stop-all-38-t1.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-delete-38-t1.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-delete-completed-38-t1.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-options-38-t1.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-scheduler-38-t1.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-start-queue-38-t1.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-stop-queue-38-t1.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-tell-friend-38-t1.bgra"),
+    ],
+    [
+        include_bytes!("../../../resources/icons/rendered/toolbar-add-url-38-t2.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-resume-38-t2.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-stop-38-t2.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-stop-all-38-t2.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-delete-38-t2.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-delete-completed-38-t2.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-options-38-t2.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-scheduler-38-t2.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-start-queue-38-t2.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-stop-queue-38-t2.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-tell-friend-38-t2.bgra"),
+    ],
+    [
+        include_bytes!("../../../resources/icons/rendered/toolbar-add-url-38-t3.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-resume-38-t3.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-stop-38-t3.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-stop-all-38-t3.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-delete-38-t3.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-delete-completed-38-t3.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-options-38-t3.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-scheduler-38-t3.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-start-queue-38-t3.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-stop-queue-38-t3.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-tell-friend-38-t3.bgra"),
+    ],
+    [
+        include_bytes!("../../../resources/icons/rendered/toolbar-add-url-38-t4.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-resume-38-t4.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-stop-38-t4.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-stop-all-38-t4.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-delete-38-t4.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-delete-completed-38-t4.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-options-38-t4.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-scheduler-38-t4.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-start-queue-38-t4.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-stop-queue-38-t4.bgra"),
+        include_bytes!("../../../resources/icons/rendered/toolbar-tell-friend-38-t4.bgra"),
+    ],
 ];
 
 const TREE_ICONS: [&[u8]; 10] = [
@@ -1510,7 +1564,8 @@ unsafe fn draw_svg_icon(hdc: HDC, cx: i32, cy: i32, size: i32, bytes: &[u8], gre
     let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(bmp.0));
 }
 
-/// Owner-drawn toolbar button: own filled, colourful, detailed icon
+/// Owner-drawn toolbar button: own thin-outline SVG icon recoloured
+/// per theme accent (blue/green/purple/orange/teal, demo variants)
 /// (~38px, no IDM assets) + full label below. Disabled buttons are
 /// greyed like the owner light reference; Start/Stop Queue carry a
 /// small dropdown triangle at the right.
@@ -1535,7 +1590,14 @@ unsafe fn draw_toolbar_button(lparam: LPARAM) -> LRESULT {
     // Own SVG icon, rendered (greyed when disabled), centred; queue
     // buttons keep the small dropdown triangle at the right.
     if let Some(idx) = TOOLBAR.iter().position(|(_, id, _)| *id == ctl_id) {
-        draw_svg_icon(hdc, cx, cy, 38, TOOLBAR_ICONS[idx], disabled);
+        draw_svg_icon(
+            hdc,
+            cx,
+            cy,
+            38,
+            TOOLBAR_ICONS[settings().theme.min(4) as usize][idx],
+            disabled,
+        );
     }
     if is_queue {
         let brush = CreateSolidBrush(COLORREF(Palette::colorref(if disabled {

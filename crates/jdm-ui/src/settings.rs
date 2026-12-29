@@ -60,11 +60,11 @@ pub const DARK: Palette = Palette {
 /// Five selectable theme variants (owner-approved demo variants,
 /// 2026-12-29): same layout, different palette/accent.
 pub const THEME_NAMES: [&str; 5] = [
-    "Dark Classic",
-    "Light Classic",
     "Dark Blue",
     "Light Green",
     "Dark Purple",
+    "Light Orange",
+    "Dark Teal",
 ];
 
 pub const DARK_BLUE: Palette = Palette {
@@ -86,7 +86,7 @@ pub const LIGHT_GREEN: Palette = Palette {
     edit_bg: 0xFFFFFF,
     text: 0x1A1A1A,
     muted: 0x5A6B5A,
-    accent: 0x1B7A43,
+    accent: 0x2FA85C,
     danger: 0xC0392B,
     header_bg: 0xFFFFFF,
     grid: 0xDCEBDA,
@@ -107,14 +107,41 @@ pub const DARK_PURPLE: Palette = Palette {
     body_bg: 0x2C213D,
 };
 
+pub const LIGHT_ORANGE: Palette = Palette {
+    bg: 0xF7F2EC,
+    surface: 0xF3E6D8,
+    edit_bg: 0xFFFFFF,
+    text: 0x1A1A1A,
+    muted: 0x6B5A4A,
+    accent: 0xE8762D,
+    danger: 0xC0392B,
+    header_bg: 0xFFFFFF,
+    grid: 0xF0E2D2,
+    menu_bg: 0xFFFFFF,
+    body_bg: 0xFFFFFF,
+};
+pub const DARK_TEAL: Palette = Palette {
+    bg: 0x12262B,
+    surface: 0x1E3A40,
+    edit_bg: 0x183036,
+    text: 0xF0FAFA,
+    muted: 0xA9CBD2,
+    accent: 0x1B9AAA,
+    danger: 0xE57373,
+    header_bg: 0x0E1E22,
+    grid: 0x35616B,
+    menu_bg: 0x0E1E22,
+    body_bg: 0x1A333A,
+};
+
 impl Palette {
     pub fn for_theme(theme: u32) -> Self {
         match theme {
-            1 => LIGHT,
-            2 => DARK_BLUE,
-            3 => LIGHT_GREEN,
-            4 => DARK_PURPLE,
-            _ => DARK,
+            1 => LIGHT_GREEN,
+            2 => DARK_PURPLE,
+            3 => LIGHT_ORANGE,
+            4 => DARK_TEAL,
+            _ => DARK_BLUE,
         }
     }
     pub fn theme_is_dark(theme: u32) -> bool {
@@ -659,12 +686,21 @@ mod tests {
         assert_eq!(Palette::colorref(0x1B7A43), 0x437A1B);
         let (r, g, b, a) = Palette::rgba_f32(0xFF8000);
         assert!((r - 1.0).abs() < 0.01 && (g - 0.502).abs() < 0.01 && b == 0.0 && a == 1.0);
-        assert_eq!(Palette::for_theme(0), DARK);
-        assert_eq!(Palette::for_theme(1), LIGHT);
-        assert_eq!(Palette::for_theme(2), DARK_BLUE);
-        assert_eq!(Palette::for_theme(3), LIGHT_GREEN);
-        assert_eq!(Palette::for_theme(4), DARK_PURPLE);
-        assert_eq!(Palette::for_theme(99), DARK);
+        assert_eq!(Palette::for_theme(0), DARK_BLUE);
+        assert_eq!(Palette::for_theme(1), LIGHT_GREEN);
+        assert_eq!(Palette::for_theme(2), DARK_PURPLE);
+        assert_eq!(Palette::for_theme(3), LIGHT_ORANGE);
+        assert_eq!(Palette::for_theme(4), DARK_TEAL);
+        assert_eq!(Palette::for_theme(99), DARK_BLUE);
+        // Demo variant accents (blue/green/purple/orange/teal) recolour
+        // the thin-outline toolbar icons; keep in sync with
+        // scripts/render-icons.py THEME_ACCENTS.
+        assert_eq!(
+            (0..5)
+                .map(|t| Palette::for_theme(t).accent)
+                .collect::<Vec<_>>(),
+            vec![0x4DA3FF, 0x2FA85C, 0xB07FE8, 0xE8762D, 0x1B9AAA]
+        );
         assert!(
             Palette::theme_is_dark(0) && Palette::theme_is_dark(2) && Palette::theme_is_dark(4)
         );
