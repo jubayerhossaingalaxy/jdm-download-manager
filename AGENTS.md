@@ -311,3 +311,17 @@ never a Linux-only claim.
   target/Restore/Exit; dialogs/main flat DWM frame colours per theme.
   UI spec saved in docs/UI-UX.md (referenced from AGENTS/DESIGN).
   Light+Dark only. Real Windows runtime unverified.
+- v0.6.17 minimal-safe startup (2026-12-30, owner: v0.6.16 still
+  opens then closes): NO auto browser prompt (manual Help > Browser
+  extension only) and NO auto Tip; first ~2s of timer ticks only
+  refresh the table, full timer work after tick 4; panic=abort
+  removed so catch_unwind guards (timer, apply_theme, browser
+  prompt) actually work and crash.log/startup.log record panics;
+  modal loops treat GetMessageW -1 as error, never repost as
+  WM_QUIT; flat-menu owner-draw conversion deferred to first
+  menu-strip click (not on_create/apply_theme); DWM startup sets
+  immersive dark only (border/caption/text attrs are Win11-only,
+  owner is Win10 19045); tray NIM_ADD result logged and
+  close-to-tray hides only when the tray icon really exists;
+  WM_DESTROY/WM_QUIT log the tagged close reason. Real Windows
+  runtime unverified; owner startup.log last lines if it still closes.

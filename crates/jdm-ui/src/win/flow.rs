@@ -897,9 +897,15 @@ pub(crate) unsafe fn show_duplicate(url: &str) -> DuplicateChoice {
     super::dialogs::modal_enter();
     let mut msg = MSG::default();
     while DUP_SLOT.load(Ordering::Relaxed) != 0 {
-        if !GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
-            // WM_QUUIT arrived: keep it for the main loop.
+        let got = GetMessageW(&mut msg, HWND::default(), 0, 0);
+        if got.0 == 0 {
+            // WM_QUIT arrived: keep it for the main loop.
             PostQuitMessage(msg.wParam.0 as i32);
+            break;
+        }
+        if got.0 == -1 {
+            // Error is NOT quit: never repost as WM_QUIT (v0.6.17).
+            startup_log("modal loop: GetMessageW error, dialog closes, app stays");
             break;
         }
         if !IsDialogMessageW(hwnd, &msg).as_bool() {
@@ -1090,8 +1096,13 @@ pub(crate) unsafe fn show_tip(tip_text: &str) -> Option<bool> {
     super::dialogs::modal_enter();
     let mut msg = MSG::default();
     while TIP_SLOT.load(Ordering::Relaxed) != 0 && IsWindow(hwnd).as_bool() {
-        if !GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+        let got = GetMessageW(&mut msg, HWND::default(), 0, 0);
+        if got.0 == 0 {
             PostQuitMessage(msg.wParam.0 as i32);
+            break;
+        }
+        if got.0 == -1 {
+            startup_log("modal loop: GetMessageW error, dialog closes, app stays");
             break;
         }
         if !IsDialogMessageW(hwnd, &msg).as_bool() {
@@ -1273,8 +1284,13 @@ pub(crate) unsafe fn show_browser_install(
     super::dialogs::modal_enter();
     let mut msg = MSG::default();
     while BROWSER_SLOT.load(Ordering::Relaxed) != 0 && IsWindow(hwnd).as_bool() {
-        if !GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+        let got = GetMessageW(&mut msg, HWND::default(), 0, 0);
+        if got.0 == 0 {
             PostQuitMessage(msg.wParam.0 as i32);
+            break;
+        }
+        if got.0 == -1 {
+            startup_log("modal loop: GetMessageW error, dialog closes, app stays");
             break;
         }
         if !IsDialogMessageW(hwnd, &msg).as_bool() {

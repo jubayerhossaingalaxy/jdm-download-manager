@@ -28,10 +28,7 @@ use windows::Win32::Foundation::{
     GetLastError, SetLastError, COLORREF, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HINSTANCE, HWND,
     LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
-use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR,
-    DWMWA_USE_IMMERSIVE_DARK_MODE,
-};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
     AlphaBlend, BeginPaint, CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW, CreatePen,
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, FrameRect, GetDC,
@@ -147,6 +144,7 @@ const ID_CTX_OPEN_WITH: usize = 234;
 const ID_CTX_FOLDER: usize = 235;
 const ID_CONTACT_US: usize = 236;
 const ID_ORDER_ONLINE: usize = 237;
+const ID_BROWSER_EXT: usize = 238;
 /// Project page of the owner's repository (own project, public).
 pub(crate) const HOMEPAGE_URL: &str =
     "https://github.com/jubayerhossaingalaxy/jdm-download-manager";
@@ -423,19 +421,10 @@ pub(crate) unsafe fn apply_flat_frame(hwnd: HWND) {
         &dark as *const _ as *const core::ffi::c_void,
         std::mem::size_of::<i32>() as u32,
     );
-    for (attr, rgb) in [
-        (DWMWA_BORDER_COLOR, pal.popup_border),
-        (DWMWA_CAPTION_COLOR, pal.popup_bg),
-        (DWMWA_TEXT_COLOR, pal.text),
-    ] {
-        let color = Palette::colorref(rgb);
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            attr,
-            &color as *const _ as *const core::ffi::c_void,
-            std::mem::size_of::<u32>() as u32,
-        );
-    }
+    // v0.6.17: border/caption/text colour attributes (34/35/36) are
+    // Windows 11 only and are NOT set at startup on the owner's
+    // Windows 10 — immersive dark mode above is the safe subset.
+    let _ = pal;
 }
 
 /// Register a dialog window class (repeat registration is a no-op).
@@ -876,15 +865,15 @@ fn save_browser_state(state: &crate::browser_detect::BrowserIntegrationState) {
     let _ = std::fs::write(browser_state_path(), state.generate());
 }
 
-/// First run (once): detect browsers, register the native host
+/// Manual only (Help > Browser extension, v0.6.17): detect browsers, register the native host
 /// (already done at startup for Chrome/Edge/Firefox/Brave/Opera),
 /// and ask the user to install the extension in each detected
 /// browser. Guarded like the old Tip dialog: any failure marks the
 /// prompt done and the app carries on — never a startup hang.
 /// Silent force-install is NOT possible outside enterprise policy;
 /// the dialog says so and opens each browser's own extensions page.
-fn maybe_browser_install_prompt() {
-    if settings().browser_prompt_done {
+fn maybe_browser_install_prompt(force: bool) {
+    if !force && settings().browser_prompt_done {
         return;
     }
     let detected = detect_browsers();
@@ -1112,7 +1101,10 @@ pub fn run() -> Result<(), String> {
         );
         startup_log("run: main window created");
         tray_add();
-        apply_theme();
+        startup_log("run: tray step done");
+        if std::panic::catch_unwind(|| apply_theme()).is_err() {
+            startup_log("run: apply_theme panic caught, continuing");
+        }
         startup_log("run: tray + theme applied");
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = UpdateWindow(hwnd);
@@ -1443,8 +1435,9 @@ pub(crate) unsafe fn apply_theme() {
             (ID_THEME_BASE + settings().theme.min(1) as usize) as u32,
             MF_BYCOMMAND.0,
         );
-        // Flat popup background follows the new Dark/Light theme.
-        let _ = style_menu_flat(menu);
+        // v0.6.17: flat styling is deferred to first popup open
+        // (menu strip / tray / context handlers call style_menu_flat)
+        // so startup never touches owner-draw menu conversion.
     }
     install_tree_icons();
     for raw in MENU_HWNDS.iter().chain(TOOLBAR_HWNDS.iter()) {
@@ -1917,6 +1910,9 @@ unsafe fn tray_add() {
     let data = tray_data();
     if Shell_NotifyIconW(NIM_ADD, &data).as_bool() {
         TRAY_ADDED.store(true, Ordering::Relaxed);
+        startup_log("tray: icon added");
+    } else {
+        startup_log("tray: NIM_ADD FAILED (close will exit, not hide)");
     }
 }
 
@@ -2395,6 +2391,7 @@ unsafe fn build_menu() -> HMENU {
     item(help, ID_HELP_SCHED, "Scheduler and queues");
     item(help, ID_HELP_GRABBER, "Grabber Help");
     item(help, ID_TIPS, "Tip of the Day...");
+    item(help, ID_BROWSER_EXT, "Browser extension...");
     sep(help);
     item(help, ID_HOMEPAGE, "JDM Home Page");
     sep(help);
@@ -2407,9 +2404,9 @@ unsafe fn build_menu() -> HMENU {
     let registration = CreatePopupMenu().unwrap_or_default();
     item(registration, ID_REGISTRATION, "Registration");
     sub(menu, "Registration", registration);
-    // Flat owner-drawn popups (v0.6.16); item data lives as long as
-    // the main menu does.
-    let _ = style_menu_flat(menu);
+    // v0.6.17: flat owner-draw conversion is deferred to the first
+    // menu-strip click (minimal-safe startup); item data then lives
+    // as long as the main menu does.
     menu
 }
 
@@ -4184,10 +4181,21 @@ unsafe fn on_timer() {
     if FIRST_TICK.swap(false, Ordering::Relaxed) {
         startup_log("on_timer: first tick");
     }
-    // First-run browser extension prompt, ~2 s in (main window
-    // already visible; never blocks startup).
-    if TICKS.fetch_add(1, Ordering::Relaxed) == 4 {
-        maybe_browser_install_prompt();
+    // v0.6.17 minimal-safe startup: NO auto browser prompt and NO
+    // auto Tip at startup (owner: window opens then closes). The
+    // browser prompt is manual only (Help > Browser extension).
+    let tick = TICKS.fetch_add(1, Ordering::Relaxed);
+    if tick == 0 {
+        startup_log("on_timer: startup minimal (no auto prompt/tip)");
+    }
+    if tick < 4 {
+        // First ~2 s: only keep the table fresh; spool/scheduler/
+        // clipboard/auth work starts after the window has settled.
+        refresh_table();
+        return;
+    }
+    if tick == 4 {
+        startup_log("on_timer: full timer work enabled");
     }
     drain_spool();
     refresh_table();
@@ -5814,6 +5822,11 @@ pub(crate) unsafe fn on_command(hwnd: HWND, id: usize) {
             return;
         }
         let root = HMENU(MENU_ROOT_RAW.load(Ordering::Relaxed) as *mut _);
+        static MENU_STYLED: AtomicBool = AtomicBool::new(false);
+        if !MENU_STYLED.swap(true, Ordering::Relaxed) {
+            let _ = style_menu_flat(root);
+            startup_log("menu: flat styling applied on first open");
+        }
         let sub = GetSubMenu(root, idx as i32);
         let btn = hwnd_of(&MENU_HWNDS[idx]);
         let mut rc = RECT::default();
@@ -6135,6 +6148,7 @@ pub(crate) unsafe fn on_command(hwnd: HWND, id: usize) {
         ID_CTX_OPEN_WITH => open_selected(1),
         ID_CTX_FOLDER => open_selected(2),
         ID_TIPS => show_tip_of_day(),
+        ID_BROWSER_EXT => maybe_browser_install_prompt(true),
         ID_SCHEDULER => dialogs::show_scheduler(),
         ID_GRABBER => dialogs::show_grabber(),
         ID_OPTIONS => dialogs::show_options(),
@@ -6289,7 +6303,11 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(1)
         }
         WM_TIMER => {
-            on_timer();
+            // A panic in timer work must not kill the app window:
+            // crash.log gets the panic (hook), startup.log the guard.
+            if std::panic::catch_unwind(|| unsafe { on_timer() }).is_err() {
+                startup_log("on_timer: panic caught, app continues");
+            }
             LRESULT(0)
         }
         WM_COMMAND => {
@@ -6430,7 +6448,7 @@ unsafe extern "system" fn wnd_proc(
                 "main window: WM_CLOSE close_to_tray={}",
                 settings().close_to_tray
             ));
-            if settings().close_to_tray {
+            if settings().close_to_tray && TRAY_ADDED.load(Ordering::Relaxed) {
                 startup_log("main window: WM_CLOSE -> hide to tray (not exit)");
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 tray_balloon(
