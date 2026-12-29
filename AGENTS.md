@@ -279,3 +279,11 @@ never a Linux-only claim.
   window with no dialog. Logs: dialog shown / closed / done.
   show_tips defaults OFF for new installs. 207 tests, clippy Linux
   clean, zigbuild package 185/190 extra 0. Real Windows unverified.
+- v0.6.13 hotfix (2026-12-30, owner: v0.6.12 window still does not
+  stay): Tip of the Day removed from startup entirely (Help > Tips
+  on demand only). Every main-window close/hide path now logs a
+  caller tag: WM_CLOSE (close_to_tray hide vs destroy), SC_CLOSE,
+  WM_QUERYENDSESSION, ID_EXIT, queue ExitJdm, minimize-to-tray,
+  WM_DESTROY and WM_QUIT carry the tagged reason. 207 tests, clippy
+  Linux clean, zigbuild package 185/190 extra 0. Real Windows
+  unverified; owner startup.log last lines if it still closes.

@@ -550,6 +550,37 @@ pub fn startup_log(stage: &str) {
     append_log("startup.log", stage);
 }
 
+/// Last caller that asked the main window to close/hide. WM_DESTROY
+/// and WM_QUIT log it, so an unexpected exit names its origin
+/// (stack-ish caller tag) instead of vanishing silently.
+static CLOSE_REASON: AtomicUsize = AtomicUsize::new(0);
+const CLOSE_REASONS: &[&str] = &[
+    "unknown/external (no internal caller tagged)",
+    "WM_CLOSE with close_to_tray=false",
+    "ID_EXIT command (menu/tray Exit)",
+    "queue on-complete ExitJdm",
+    "WM_QUERYENDSESSION (Windows shutdown/logoff)",
+];
+pub(crate) fn tag_close_reason(code: usize) {
+    CLOSE_REASON.store(code, Ordering::Relaxed);
+    startup_log(&format!(
+        "close: tagged reason={}",
+        CLOSE_REASONS.get(code).unwrap_or(&"invalid")
+    ));
+}
+pub(crate) fn close_reason() -> &'static str {
+    CLOSE_REASONS
+        .get(CLOSE_REASON.load(Ordering::Relaxed))
+        .copied()
+        .unwrap_or("invalid")
+}
+/// Destroy the main window with a caller tag in the log first.
+pub(crate) unsafe fn destroy_main(tag: usize) {
+    tag_close_reason(tag);
+    tray_remove();
+    let _ = DestroyWindow(MAIN_HWND());
+}
+
 /// Panic hook: release builds use panic=abort, which used to make
 /// the window vanish with no trace. Record the panic (message +
 /// location) in crash.log before the abort.
@@ -736,7 +767,9 @@ pub fn run() -> Result<(), String> {
             for _ in 0..30 {
                 if let Ok(existing) = FindWindowW(class, PCWSTR::null()) {
                     if !existing.is_invalid() {
-                        startup_log("run: showing existing window, exiting");
+                        startup_log(
+                            "run: showing existing window, second instance exiting (first stays)",
+                        );
                         let _ = ShowWindow(existing, SW_SHOW);
                         let _ = ShowWindow(existing, SW_RESTORE);
                         let _ = SetForegroundWindow(existing);
@@ -864,7 +897,11 @@ pub fn run() -> Result<(), String> {
         loop {
             let got = GetMessageW(&mut msg, HWND::default(), 0, 0);
             if got.0 == 0 {
-                startup_log(&format!("run: WM_QUIT wParam={}", msg.wParam.0));
+                startup_log(&format!(
+                    "run: WM_QUIT wParam={} reason={}",
+                    msg.wParam.0,
+                    close_reason()
+                ));
                 break;
             }
             if got.0 == -1 {
@@ -2665,10 +2702,10 @@ unsafe fn on_create(hwnd: HWND) {
 
     apply_column_mask();
     SetTimer(hwnd, TIMER_ID, 500, None);
-    if settings().show_tips {
-        // Post so the main window paints first.
-        let _ = PostMessageW(hwnd, WM_COMMAND, WPARAM(ID_TIPS), LPARAM(0));
-    }
+    // Tip of the Day is NEVER shown at startup (owner v0.6.12:
+    // window did not stay). Help > Tips (ID_TIPS) still opens it
+    // on demand; the show_tips setting no longer auto-opens it.
+    startup_log("on_create: startup tip disabled");
     layout(hwnd);
     refresh_table();
     startup_log("on_create: done");
@@ -5272,8 +5309,7 @@ unsafe fn check_queue_drain() {
             ));
         }
         QueueCompleteAction::ExitJdm => {
-            tray_remove();
-            let _ = DestroyWindow(MAIN_HWND());
+            destroy_main(3);
         }
         QueueCompleteAction::ShutdownPc => {
             // #51 cancellable countdown first, never silent.
@@ -5331,8 +5367,8 @@ pub(crate) unsafe fn on_command(hwnd: HWND, id: usize) {
         }
         ID_ADD => add_url_dialog(hwnd),
         ID_EXIT => {
-            tray_remove();
-            let _ = DestroyWindow(hwnd);
+            startup_log("command: ID_EXIT");
+            destroy_main(2);
         }
         ID_TRAY_SHOW => show_main_window(),
         ID_STOP => {
@@ -5675,6 +5711,7 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_SIZE => {
             if wparam.0 as u32 == SIZE_MINIMIZED && settings().minimize_to_tray {
+                startup_log("main window: WM_SIZE minimized -> hide to tray");
                 let _ = ShowWindow(hwnd, SW_HIDE);
             } else {
                 layout(hwnd);
@@ -5886,8 +5923,23 @@ unsafe extern "system" fn wnd_proc(
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
+        WM_SYSCOMMAND => {
+            if (wparam.0 & 0xFFF0) == SC_CLOSE as usize {
+                startup_log("main window: WM_SYSCOMMAND SC_CLOSE");
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_QUERYENDSESSION => {
+            tag_close_reason(4);
+            LRESULT(1)
+        }
         WM_CLOSE => {
+            startup_log(&format!(
+                "main window: WM_CLOSE close_to_tray={}",
+                settings().close_to_tray
+            ));
             if settings().close_to_tray {
+                startup_log("main window: WM_CLOSE -> hide to tray (not exit)");
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 tray_balloon(
                     "JDM is still running",
@@ -5896,13 +5948,15 @@ unsafe extern "system" fn wnd_proc(
                 );
                 LRESULT(0)
             } else {
-                tray_remove();
-                let _ = DestroyWindow(hwnd);
+                destroy_main(1);
                 LRESULT(0)
             }
         }
         WM_DESTROY => {
-            startup_log("main window: WM_DESTROY");
+            startup_log(&format!(
+                "main window: WM_DESTROY reason={}",
+                close_reason()
+            ));
             tray_remove();
             let _ = KillTimer(hwnd, TIMER_ID);
             PostQuitMessage(0);
