@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-pub const VERSION: &str = "0.1.0";
+pub const VERSION: &str = "0.3.0";
 pub const MAX_CONNECTIONS: u32 = 32;
 pub const DEFAULT_CONNECTIONS: u32 = 8;
 

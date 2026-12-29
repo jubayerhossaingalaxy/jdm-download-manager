@@ -6,7 +6,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use jdm_core::{format_eta, format_size, format_speed};
@@ -26,14 +26,18 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
     BST_CHECKED, NMHDR, TCIF_TEXT, TCITEMW, TCM_GETCURSEL, TCM_INSERTITEMW, TCN_SELCHANGE,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::{
-    apply_theme, create_child, create_window_ex, ctl_color, download_snapshot, message, palette,
-    register_dialog_class, resume_download, save_scheduler, save_ui_settings, scheduler_settings,
-    send_msg, set_font, settings, state, stop_download, wide, MAIN_HWND,
+    add_download_url, apply_theme, create_child, create_window_ex, ctl_color, download_snapshot,
+    message, palette, register_dialog_class, resume_download, save_scheduler, save_ui_settings,
+    scheduler_settings, send_msg, set_font, settings, state, stop_download, wide, MAIN_HWND,
 };
+use crate::catalog::GenericDialogSpec;
+use crate::grabber::{extract_links, filter_links, looks_like_page, GrabberConfig};
+use crate::props::{CategoryProperties, QueueCompleteAction, QueueProperties, CATEGORY_NAMES};
 use crate::settings::{
     format_time_hhmm, parse_time_hhmm, Palette, RegistrationForm, SchedulerSettings, UiSettings,
 };
@@ -283,14 +287,6 @@ const OPT_TABS: [&str; 10] = [
     "Appearance",
     "Advanced",
 ];
-const CATEGORY_NAMES: [&str; 6] = [
-    "General",
-    "Compressed",
-    "Documents",
-    "Music",
-    "Programs",
-    "Video",
-];
 // Field IDs, grouped by page.
 const F_START_WIN: usize = 1100;
 const F_MIN_TRAY: usize = 1101;
@@ -433,7 +429,17 @@ unsafe fn build_options_page(page: HWND, index: usize, s: &UiSettings) {
     match index {
         0 => {
             // General
-            opt_register(F_START_WIN, check(page, "Start JDM when Windows starts (saved; autostart entry is set by the installer)", F_START_WIN, x, 14, 580));
+            opt_register(
+                F_START_WIN,
+                check(
+                    page,
+                    "Start JDM when Windows starts",
+                    F_START_WIN,
+                    x,
+                    14,
+                    420,
+                ),
+            );
             opt_register(
                 F_MIN_TRAY,
                 check(page, "Minimize to tray icon", F_MIN_TRAY, x, 46, 320),
@@ -540,7 +546,7 @@ unsafe fn build_options_page(page: HWND, index: usize, s: &UiSettings) {
                     90,
                 ),
             );
-            label(page, "(engine cap: later unit)", x + 410, 52, 200);
+            label(page, "(enforced by the engine)", x + 410, 52, 200);
             label(page, "Retry count on error:", x, 88, 300);
             opt_register(
                 F_RETRY,
@@ -731,7 +737,7 @@ unsafe fn build_options_page(page: HWND, index: usize, s: &UiSettings) {
             );
             label(
                 page,
-                "(Saved now; proxy routing is wired in the engine unit.)",
+                "(Manual proxy is used for downloads. System proxy is saved but not resolved yet.)",
                 x,
                 132,
                 560,
@@ -860,7 +866,13 @@ unsafe fn read_options() -> UiSettings {
 
 unsafe fn apply_options() {
     let new = read_options();
-    save_ui_settings(new);
+    if let Err(e) = save_ui_settings(new) {
+        message(
+            MAIN_HWND(),
+            "Options",
+            &format!("Settings saved, but the start-with-Windows entry could not be updated:\n{e}"),
+        );
+    }
     // Category folders + scheduler enable mirror.
     let app = state();
     if let Ok(store) = app.store.lock() {
@@ -909,7 +921,7 @@ unsafe extern "system" fn options_proc(
                 }
                 ID_OPT_OPEN_SCHEDULER => show_scheduler(),
                 ID_OPT_RESET => {
-                    save_ui_settings(UiSettings::default());
+                    let _ = save_ui_settings(UiSettings::default());
                     save_scheduler(SchedulerSettings::default());
                     apply_theme();
                     let _ = SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -1433,7 +1445,17 @@ unsafe extern "system" fn progress_proc(
                     refresh_progress(hwnd);
                 }
                 ID_PROG_CANCEL => {
-                    stop_download(id);
+                    let name = download_snapshot(id)
+                        .map(|(item, _)| item.file_name)
+                        .unwrap_or_default();
+                    let answer = show_generic(crate::catalog::confirm(
+                        "Cancel Download",
+                        &format!("Cancel downloading \"{name}\"? The partial file is kept, so Resume can continue it."),
+                        "Cancel download",
+                    ));
+                    if answer.button == Some(0) {
+                        stop_download(id);
+                    }
                     refresh_progress(hwnd);
                 }
                 ID_PROG_FOLDER => {
@@ -1616,5 +1638,994 @@ unsafe extern "system" fn progress_bar_proc(
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+// ---------------------------------------------------------------------
+// Phase 3: generic dialog builder (catalog "Generic" entries)
+// ---------------------------------------------------------------------
+
+const ID_GEN_FIELD0: usize = 7100;
+const ID_GEN_BTN0: usize = 7200;
+
+static GENERIC_OPEN: AtomicBool = AtomicBool::new(false);
+static GENERIC_SPEC: Mutex<Option<GenericDialogSpec>> = Mutex::new(None);
+static GENERIC_RESULT: Mutex<Option<GenericResult>> = Mutex::new(None);
+
+/// Outcome of `show_generic`: pressed button index (None = closed
+/// with the X button / Esc) and field values in spec order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GenericResult {
+    pub button: Option<usize>,
+    pub fields: Vec<String>,
+}
+
+impl GenericResult {
+    fn cancelled() -> Self {
+        Self {
+            button: None,
+            fields: Vec::new(),
+        }
+    }
+}
+
+pub fn generic_open() -> bool {
+    GENERIC_OPEN.load(Ordering::Relaxed)
+}
+
+/// Show a modal generic dialog (message + fields + buttons) and wait
+/// for the answer. Runs its own message loop on the UI thread and
+/// disables the main window meanwhile. If one is already open (timer
+/// re-entry during the modal loop), returns cancelled immediately
+/// instead of stacking dialogs.
+pub unsafe fn show_generic(spec: GenericDialogSpec) -> GenericResult {
+    if GENERIC_OPEN.swap(true, Ordering::Relaxed) {
+        return GenericResult::cancelled();
+    }
+    register_dialog_class(w!("JDMGenericDialog"), Some(generic_proc));
+    let title = wide(&spec.title);
+    // Rough height: wrapped message lines + field rows + buttons.
+    let msg_lines = spec
+        .message
+        .lines()
+        .map(|l| (l.chars().count() / 68).max(1) + usize::from(l.chars().count() % 68 > 0))
+        .sum::<usize>()
+        .max(1);
+    let msg_h = if spec.message.is_empty() {
+        0
+    } else {
+        (msg_lines as i32 * 18 + 8).min(220)
+    };
+    let height = 56 + msg_h + spec.fields.len() as i32 * 36 + 52;
+    if let Ok(mut slot) = GENERIC_SPEC.lock() {
+        *slot = Some(spec.clone());
+    }
+    if let Ok(mut slot) = GENERIC_RESULT.lock() {
+        *slot = None;
+    }
+    let parent = MAIN_HWND();
+    let created = create_window_ex(
+        WINDOW_EX_STYLE(0),
+        w!("JDMGenericDialog"),
+        PCWSTR(title.as_ptr()),
+        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        520,
+        height,
+        Some(parent),
+        None,
+        Some(hinstance()),
+        None,
+    );
+    let hwnd = match created {
+        Ok(h) => h,
+        Err(_) => {
+            GENERIC_OPEN.store(false, Ordering::Relaxed);
+            return GenericResult::cancelled();
+        }
+    };
+    let mut y = 14;
+    if !spec.message.is_empty() {
+        label_h(hwnd, &spec.message, 16, y, 472, msg_h);
+        y += msg_h + 8;
+    }
+    let mut first_edit = HWND::default();
+    for (i, field) in spec.fields.iter().enumerate() {
+        label(hwnd, &field.label, 16, y + 3, 110);
+        let mut style = WS_BORDER | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32);
+        if field.password {
+            style |= WINDOW_STYLE(ES_PASSWORD as u32);
+        }
+        if field.read_only {
+            style |= WINDOW_STYLE(ES_READONLY as u32);
+        }
+        let edit_hwnd = ctrl(
+            hwnd,
+            w!("EDIT"),
+            &field.initial,
+            style,
+            ID_GEN_FIELD0 + i,
+            132,
+            y,
+            356,
+            24,
+        );
+        if i == 0 && !field.read_only {
+            first_edit = edit_hwnd;
+        }
+        y += 36;
+    }
+    // Buttons right-aligned, spec order left-to-right.
+    let btn_w = 150;
+    let total_w = spec.buttons.len() as i32 * (btn_w + 8) - 8;
+    let mut x = (504 - total_w).max(16);
+    let default_btn = spec
+        .default_button
+        .min(spec.buttons.len().saturating_sub(1));
+    let mut default_hwnd = HWND::default();
+    for (i, text) in spec.buttons.iter().enumerate() {
+        let style = if i == default_btn {
+            BS_DEFPUSHBUTTON
+        } else {
+            BS_PUSHBUTTON
+        };
+        let btn = ctrl(
+            hwnd,
+            w!("BUTTON"),
+            text,
+            WINDOW_STYLE(style as u32) | WS_TABSTOP,
+            ID_GEN_BTN0 + i,
+            x,
+            y + 6,
+            btn_w,
+            30,
+        );
+        if i == default_btn {
+            default_hwnd = btn;
+        }
+        x += btn_w + 8;
+    }
+    let _ = SetFocus(if first_edit.is_invalid() {
+        default_hwnd
+    } else {
+        first_edit
+    });
+    if !parent.is_invalid() {
+        let _ = EnableWindow(parent, false);
+    }
+    // Modal loop. IsDialogMessage gives Tab/Enter/Esc behaviour;
+    // Enter -> WM_COMMAND IDOK(1), Esc -> IDCANCEL(2).
+    let mut quit = false;
+    loop {
+        let done = GENERIC_RESULT.lock().map(|r| r.is_some()).unwrap_or(true);
+        if done || !IsWindow(hwnd).as_bool() {
+            break;
+        }
+        let mut msg = MSG::default();
+        let got = GetMessageW(&mut msg, HWND::default(), 0, 0);
+        if got.0 == 0 {
+            quit = true; // WM_QUIT: repost after cleanup
+            break;
+        }
+        if got.0 == -1 {
+            break;
+        }
+        if !IsDialogMessageW(hwnd, &msg).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    if !parent.is_invalid() {
+        let _ = EnableWindow(parent, true);
+        let _ = SetForegroundWindow(parent);
+    }
+    if IsWindow(hwnd).as_bool() {
+        let _ = DestroyWindow(hwnd);
+    }
+    if let Ok(mut slot) = GENERIC_SPEC.lock() {
+        *slot = None;
+    }
+    GENERIC_OPEN.store(false, Ordering::Relaxed);
+    if quit {
+        PostQuitMessage(0);
+    }
+    GENERIC_RESULT
+        .lock()
+        .ok()
+        .and_then(|mut r| r.take())
+        .unwrap_or_else(GenericResult::cancelled)
+}
+
+unsafe fn generic_finish(hwnd: HWND, button: Option<usize>) {
+    let field_count = GENERIC_SPEC
+        .lock()
+        .ok()
+        .and_then(|s| s.as_ref().map(|s| s.fields.len()))
+        .unwrap_or(0);
+    let fields = (0..field_count)
+        .map(|i| get_text(dlg_item(hwnd, ID_GEN_FIELD0 + i)))
+        .collect();
+    if let Ok(mut slot) = GENERIC_RESULT.lock() {
+        *slot = Some(GenericResult { button, fields });
+    }
+    let _ = DestroyWindow(hwnd);
+}
+
+unsafe extern "system" fn generic_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_COMMAND => {
+            let id = wparam.0 & 0xffff;
+            if id >= ID_GEN_BTN0 {
+                generic_finish(hwnd, Some(id - ID_GEN_BTN0));
+            } else if id == 1 {
+                // IDOK from IsDialogMessage (Enter) = default button.
+                let default_btn = GENERIC_SPEC
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.as_ref().map(|s| s.default_button))
+                    .unwrap_or(0);
+                generic_finish(hwnd, Some(default_btn));
+            } else if id == 2 {
+                generic_finish(hwnd, None); // IDCANCEL (Esc)
+            } else {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            generic_finish(hwnd, None);
+            LRESULT(0)
+        }
+        WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORBTN | WM_CTLCOLORLISTBOX => {
+            ctl_color(msg, wparam, lparam)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+// ---------------------------------------------------------------------
+// Phase 3: Queue Properties (catalog #10)
+// ---------------------------------------------------------------------
+
+const ID_QUEUE_SAVE: usize = 6001;
+const ID_QUEUE_CANCEL: usize = 6002;
+const ID_QUEUE_NAME: usize = 6010;
+const ID_QUEUE_ENABLED: usize = 6011;
+const ID_QUEUE_PARALLEL: usize = 6012;
+const ID_QUEUE_START: usize = 6013;
+const ID_QUEUE_STOP: usize = 6014;
+const ID_QUEUE_NO_STOP: usize = 6015;
+const ID_QUEUE_DAY0: usize = 6020; // +0..6 Sunday..Saturday
+const ID_QUEUE_SPEED: usize = 6030;
+const ID_QUEUE_ACTION: usize = 6031;
+const ID_QUEUE_PROGRAM: usize = 6032;
+static QUEUE_HWND: AtomicUsize = AtomicUsize::new(0);
+
+fn load_queue_properties() -> QueueProperties {
+    let app = state();
+    let sched = scheduler_settings();
+    let loaded = match app.store.lock() {
+        Ok(store) => QueueProperties::from_lookup(|k| store.get_setting(k).ok().flatten(), &sched),
+        Err(_) => QueueProperties::from_lookup(|_| None, &sched),
+    };
+    loaded
+}
+
+pub unsafe fn show_queue_properties() {
+    register_dialog_class(w!("JDMQueuePropertiesDialog"), Some(queue_proc));
+    show_single(
+        &QUEUE_HWND,
+        w!("JDMQueuePropertiesDialog"),
+        w!("Queue Properties"),
+        560,
+        540,
+        build_queue,
+    );
+}
+
+unsafe fn build_queue(hwnd: HWND) {
+    let q = load_queue_properties();
+    label(hwnd, "Queue name:", 18, 18, 150);
+    edit(hwnd, &q.name, ID_QUEUE_NAME, 176, 14, 340);
+    check(
+        hwnd,
+        "Run this queue on a schedule",
+        ID_QUEUE_ENABLED,
+        18,
+        54,
+        360,
+    );
+    set_check(dlg_item(hwnd, ID_QUEUE_ENABLED), q.enabled);
+    label(hwnd, "Max parallel downloads:", 18, 92, 240);
+    edit(
+        hwnd,
+        &q.max_parallel.to_string(),
+        ID_QUEUE_PARALLEL,
+        270,
+        88,
+        70,
+    );
+    label(hwnd, "Start queue at (HH:MM, 24-hour):", 18, 128, 290);
+    edit(
+        hwnd,
+        &format_time_hhmm(q.start_minute),
+        ID_QUEUE_START,
+        320,
+        124,
+        80,
+    );
+    label(hwnd, "Stop queue at (HH:MM):", 18, 164, 290);
+    edit(
+        hwnd,
+        &q.stop_minute.map(format_time_hhmm).unwrap_or_default(),
+        ID_QUEUE_STOP,
+        320,
+        160,
+        80,
+    );
+    check(hwnd, "No stop time", ID_QUEUE_NO_STOP, 412, 162, 130);
+    set_check(dlg_item(hwnd, ID_QUEUE_NO_STOP), q.stop_minute.is_none());
+    label(hwnd, "Run on these days:", 18, 204, 240);
+    for (i, day) in ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+        .iter()
+        .enumerate()
+    {
+        let c = check(hwnd, day, ID_QUEUE_DAY0 + i, 18 + i as i32 * 72, 230, 68);
+        set_check(c, q.days_mask & (1u8 << i) != 0);
+    }
+    label(
+        hwnd,
+        "Queue speed limit KB/s (0 = unlimited):",
+        18,
+        272,
+        330,
+    );
+    edit(
+        hwnd,
+        &q.speed_limit_kbps.to_string(),
+        ID_QUEUE_SPEED,
+        360,
+        268,
+        90,
+    );
+    label(hwnd, "When the queue finishes:", 18, 312, 220);
+    combo(
+        hwnd,
+        &QueueCompleteAction::LABELS,
+        q.on_complete as usize,
+        ID_QUEUE_ACTION,
+        246,
+        308,
+        270,
+    );
+    label(hwnd, "Program to run:", 18, 352, 150);
+    edit(hwnd, &q.run_program, ID_QUEUE_PROGRAM, 176, 348, 340);
+    label_h(
+        hwnd,
+        "Start/stop times, days and parallel limit drive the scheduler immediately. Shutdown / run-program are saved choices: they will ask first with a cancellable countdown (later phase) — JDM never powers off silently.",
+        18,
+        390,
+        520,
+        52,
+    );
+    button(hwnd, "Save", ID_QUEUE_SAVE, 346, 462, 90);
+    button(hwnd, "Cancel", ID_QUEUE_CANCEL, 446, 462, 90);
+}
+
+unsafe extern "system" fn queue_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_COMMAND {
+        match wparam.0 & 0xffff {
+            ID_QUEUE_SAVE => {
+                let start = parse_time_hhmm(&get_text(dlg_item(hwnd, ID_QUEUE_START)));
+                let no_stop = get_check(dlg_item(hwnd, ID_QUEUE_NO_STOP));
+                let stop = if no_stop {
+                    None
+                } else {
+                    parse_time_hhmm(&get_text(dlg_item(hwnd, ID_QUEUE_STOP)))
+                };
+                if start.is_none() || (!no_stop && stop.is_none()) {
+                    message(
+                        hwnd,
+                        "Queue Properties",
+                        "Times must look like HH:MM (24-hour), for example 02:30.",
+                    );
+                    return LRESULT(0);
+                }
+                let mut days = 0u8;
+                for i in 0..7 {
+                    if get_check(dlg_item(hwnd, ID_QUEUE_DAY0 + i)) {
+                        days |= 1u8 << i;
+                    }
+                }
+                let q = QueueProperties {
+                    name: get_text(dlg_item(hwnd, ID_QUEUE_NAME)),
+                    enabled: get_check(dlg_item(hwnd, ID_QUEUE_ENABLED)),
+                    max_parallel: get_text(dlg_item(hwnd, ID_QUEUE_PARALLEL))
+                        .parse()
+                        .unwrap_or(3),
+                    start_minute: start.unwrap_or(0),
+                    stop_minute: stop,
+                    days_mask: days,
+                    speed_limit_kbps: get_text(dlg_item(hwnd, ID_QUEUE_SPEED))
+                        .parse()
+                        .unwrap_or(0),
+                    on_complete: QueueCompleteAction::from_u32(
+                        send_msg(dlg_item(hwnd, ID_QUEUE_ACTION), CB_GETCURSEL, None, None)
+                            .0
+                            .max(0) as u32,
+                    ),
+                    run_program: get_text(dlg_item(hwnd, ID_QUEUE_PROGRAM)),
+                }
+                .sanitized();
+                let problems = q.validate();
+                if !problems.is_empty() {
+                    message(hwnd, "Queue Properties", &problems.join("\n"));
+                    return LRESULT(0);
+                }
+                let app = state();
+                if let Ok(store) = app.store.lock() {
+                    for (key, value) in q.to_pairs() {
+                        let _ = store.set_setting(key, &value);
+                    }
+                }
+                // Timing fields drive the real scheduler timer.
+                save_scheduler(q.to_scheduler());
+                let _ = SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            ID_QUEUE_CANCEL => {
+                let _ = SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+        return LRESULT(0);
+    }
+    dialog_tail(&QUEUE_HWND, hwnd, msg, wparam, lparam)
+        .unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+// ---------------------------------------------------------------------
+// Phase 3: Category Properties (catalog #6)
+// ---------------------------------------------------------------------
+
+const ID_CAT_COMBO: usize = 6100;
+const ID_CAT_FOLDER: usize = 6101;
+const ID_CAT_EXT: usize = 6102;
+const ID_CAT_SAVE: usize = 6103;
+const ID_CAT_CANCEL: usize = 6104;
+static CAT_HWND: AtomicUsize = AtomicUsize::new(0);
+static CAT_CURRENT: Mutex<String> = Mutex::new(String::new());
+static CAT_CACHE: Mutex<Option<HashMap<String, CategoryProperties>>> = Mutex::new(None);
+
+fn load_all_categories() -> HashMap<String, CategoryProperties> {
+    let app = state();
+    let mut out = HashMap::new();
+    for name in CATEGORY_NAMES {
+        let cat = match app.store.lock() {
+            Ok(store) => {
+                CategoryProperties::from_lookup(name, |k| store.get_setting(k).ok().flatten())
+            }
+            Err(_) => CategoryProperties::defaults_for(name),
+        };
+        out.insert(name.to_string(), cat);
+    }
+    out
+}
+
+pub unsafe fn show_category_properties(initial: &str) {
+    register_dialog_class(w!("JDMCategoryPropertiesDialog"), Some(category_proc));
+    let initial = if CATEGORY_NAMES.contains(&initial) {
+        initial.to_string()
+    } else {
+        "General".to_string()
+    };
+    let existing = HWND(CAT_HWND.load(Ordering::Relaxed) as *mut _);
+    if !existing.is_invalid() && IsWindow(existing).as_bool() {
+        let _ = ShowWindow(existing, SW_SHOW);
+        let _ = SetForegroundWindow(existing);
+        return;
+    }
+    if let Ok(mut cache) = CAT_CACHE.lock() {
+        *cache = Some(load_all_categories());
+    }
+    if let Ok(mut current) = CAT_CURRENT.lock() {
+        *current = initial;
+    }
+    show_single(
+        &CAT_HWND,
+        w!("JDMCategoryPropertiesDialog"),
+        w!("Category Properties"),
+        580,
+        360,
+        build_category,
+    );
+}
+
+unsafe fn category_fields_into_cache(hwnd: HWND) {
+    let current = CAT_CURRENT.lock().map(|c| c.clone()).unwrap_or_default();
+    if let Ok(mut cache) = CAT_CACHE.lock() {
+        if let Some(map) = cache.as_mut() {
+            map.insert(
+                current.clone(),
+                CategoryProperties {
+                    name: current,
+                    folder: get_text(dlg_item(hwnd, ID_CAT_FOLDER)),
+                    extensions: crate::grabber::normalize_extensions(&get_text(dlg_item(
+                        hwnd, ID_CAT_EXT,
+                    ))),
+                }
+                .sanitized(),
+            );
+        }
+    }
+}
+
+unsafe fn category_load_into_fields(hwnd: HWND, name: &str) {
+    let cat = CAT_CACHE
+        .lock()
+        .ok()
+        .and_then(|cache| cache.as_ref().and_then(|m| m.get(name).cloned()))
+        .unwrap_or_else(|| CategoryProperties::defaults_for(name));
+    set_text(dlg_item(hwnd, ID_CAT_FOLDER), &cat.folder);
+    set_text(dlg_item(hwnd, ID_CAT_EXT), &cat.extensions_text());
+    if let Ok(mut current) = CAT_CURRENT.lock() {
+        *current = name.to_string();
+    }
+}
+
+unsafe fn build_category(hwnd: HWND) {
+    let current = CAT_CURRENT.lock().map(|c| c.clone()).unwrap_or_default();
+    let sel = CATEGORY_NAMES
+        .iter()
+        .position(|n| *n == current)
+        .unwrap_or(0);
+    label(hwnd, "Category:", 18, 18, 110);
+    combo(hwnd, &CATEGORY_NAMES, sel, ID_CAT_COMBO, 136, 14, 220);
+    label(
+        hwnd,
+        "Save folder (empty = default download folder):",
+        18,
+        62,
+        520,
+    );
+    edit(hwnd, "", ID_CAT_FOLDER, 18, 86, 528);
+    label(
+        hwnd,
+        "File extensions in this category (space separated):",
+        18,
+        130,
+        520,
+    );
+    edit(hwnd, "", ID_CAT_EXT, 18, 154, 528);
+    label_h(
+        hwnd,
+        "New downloads whose extension matches are filed into this category and saved to its folder. General is the catch-all for everything else. Switching category keeps your unsaved edits; Save writes all categories.",
+        18,
+        194,
+        528,
+        52,
+    );
+    button(hwnd, "Save", ID_CAT_SAVE, 366, 268, 90);
+    button(hwnd, "Cancel", ID_CAT_CANCEL, 466, 268, 90);
+    category_load_into_fields(hwnd, &current);
+}
+
+unsafe extern "system" fn category_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_COMMAND {
+        let id = wparam.0 & 0xffff;
+        let notify = (wparam.0 >> 16) & 0xffff;
+        match id {
+            // CBN_SELCHANGE = 1
+            ID_CAT_COMBO if notify == 1 => {
+                let sel = send_msg(dlg_item(hwnd, ID_CAT_COMBO), CB_GETCURSEL, None, None).0;
+                if let Some(name) = usize::try_from(sel)
+                    .ok()
+                    .and_then(|i| CATEGORY_NAMES.get(i))
+                {
+                    category_fields_into_cache(hwnd);
+                    category_load_into_fields(hwnd, name);
+                }
+            }
+            ID_CAT_SAVE => {
+                category_fields_into_cache(hwnd);
+                let cache = CAT_CACHE
+                    .lock()
+                    .ok()
+                    .and_then(|c| c.clone())
+                    .unwrap_or_default();
+                let mut problems = Vec::new();
+                for name in CATEGORY_NAMES {
+                    if let Some(cat) = cache.get(name) {
+                        for p in cat.validate() {
+                            problems.push(format!("{name}: {p}"));
+                        }
+                    }
+                }
+                if !problems.is_empty() {
+                    message(hwnd, "Category Properties", &problems.join("\n"));
+                    return LRESULT(0);
+                }
+                let app = state();
+                if let Ok(store) = app.store.lock() {
+                    for cat in cache.values() {
+                        for (key, value) in cat.to_pairs() {
+                            let _ = store.set_setting(&key, &value);
+                        }
+                    }
+                }
+                let _ = SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            ID_CAT_CANCEL => {
+                let _ = SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+        return LRESULT(0);
+    }
+    dialog_tail(&CAT_HWND, hwnd, msg, wparam, lparam)
+        .unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+// ---------------------------------------------------------------------
+// Phase 3: Site Grabber (catalog #107-110, one dialog)
+// ---------------------------------------------------------------------
+
+const ID_GRAB_URL: usize = 6200;
+const ID_GRAB_DEPTH: usize = 6201;
+const ID_GRAB_EXT: usize = 6202;
+const ID_GRAB_SAME_HOST: usize = 6203;
+const ID_GRAB_EXPLORE: usize = 6204;
+const ID_GRAB_STATUS: usize = 6205;
+const ID_GRAB_LIST: usize = 6206;
+const ID_GRAB_DOWNLOAD_SEL: usize = 6207;
+const ID_GRAB_DOWNLOAD_ALL: usize = 6208;
+const ID_GRAB_CLOSE: usize = 6209;
+const GRAB_TIMER: usize = 8;
+static GRAB_HWND: AtomicUsize = AtomicUsize::new(0);
+static GRAB_SHOWN_VERSION: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Default)]
+struct GrabState {
+    running: bool,
+    status: String,
+    results: Vec<String>,
+    version: usize,
+}
+static GRAB_STATE: Mutex<Option<GrabState>> = Mutex::new(None);
+
+fn grab_update(f: impl FnOnce(&mut GrabState)) {
+    if let Ok(mut slot) = GRAB_STATE.lock() {
+        let state = slot.get_or_insert_with(GrabState::default);
+        f(state);
+        state.version += 1;
+    }
+}
+
+pub unsafe fn show_grabber() {
+    register_dialog_class(w!("JDMGrabberDialog"), Some(grabber_proc));
+    show_single(
+        &GRAB_HWND,
+        w!("JDMGrabberDialog"),
+        w!("Site Grabber"),
+        720,
+        560,
+        build_grabber,
+    );
+}
+
+unsafe fn build_grabber(hwnd: HWND) {
+    label(hwnd, "Site address:", 18, 16, 120);
+    edit(hwnd, "https://", ID_GRAB_URL, 146, 12, 540);
+    label(hwnd, "Depth (1-5):", 18, 54, 120);
+    edit(hwnd, "1", ID_GRAB_DEPTH, 146, 50, 50);
+    label(hwnd, "Only these extensions (empty = all):", 216, 54, 260);
+    edit(hwnd, "", ID_GRAB_EXT, 486, 50, 200);
+    check(
+        hwnd,
+        "Only links from the same site",
+        ID_GRAB_SAME_HOST,
+        18,
+        88,
+        300,
+    );
+    set_check(dlg_item(hwnd, ID_GRAB_SAME_HOST), true);
+    button(hwnd, "Explore", ID_GRAB_EXPLORE, 566, 84, 120);
+    let status = ctrl(
+        hwnd,
+        w!("STATIC"),
+        "Enter a site address and press Explore. Depth 1 lists links on that page; higher depth also follows page links.",
+        WINDOW_STYLE(0),
+        ID_GRAB_STATUS,
+        18,
+        124,
+        668,
+        20,
+    );
+    let _ = status;
+    ctrl(
+        hwnd,
+        w!("LISTBOX"),
+        "",
+        WINDOW_STYLE((LBS_EXTENDEDSEL | LBS_NOTIFY) as u32) | WS_VSCROLL | WS_BORDER | WS_TABSTOP,
+        ID_GRAB_LIST,
+        18,
+        152,
+        668,
+        300,
+    );
+    button(
+        hwnd,
+        "Download Selected",
+        ID_GRAB_DOWNLOAD_SEL,
+        18,
+        466,
+        170,
+    );
+    button(hwnd, "Download All", ID_GRAB_DOWNLOAD_ALL, 198, 466, 140);
+    button(hwnd, "Close", ID_GRAB_CLOSE, 596, 466, 90);
+    SetTimer(hwnd, GRAB_TIMER, 300, None);
+    GRAB_SHOWN_VERSION.store(0, Ordering::Relaxed);
+    refresh_grabber(hwnd);
+}
+
+unsafe fn refresh_grabber(hwnd: HWND) {
+    let snapshot = GRAB_STATE.lock().ok().and_then(|slot| {
+        slot.as_ref()
+            .map(|s| (s.version, s.status.clone(), s.results.clone()))
+    });
+    let Some((version, status, results)) = snapshot else {
+        return;
+    };
+    if version == GRAB_SHOWN_VERSION.load(Ordering::Relaxed) {
+        return;
+    }
+    GRAB_SHOWN_VERSION.store(version, Ordering::Relaxed);
+    if !status.is_empty() {
+        set_text(dlg_item(hwnd, ID_GRAB_STATUS), &status);
+    }
+    let list = dlg_item(hwnd, ID_GRAB_LIST);
+    send_msg(list, LB_RESETCONTENT, None, None);
+    for url in &results {
+        let t = wide(url);
+        send_msg(list, LB_ADDSTRING, None, Some(LPARAM(t.as_ptr() as isize)));
+    }
+}
+
+/// Fetch one page's HTML through the engine (probe + download to a
+/// temp file). The engine has no grabber/fetch API yet; reusing its
+/// HTTPS download keeps TLS verification identical to downloads.
+fn fetch_page(url: &str) -> Result<String, String> {
+    let probe = jdm_engine::probe(url).map_err(|e| e.to_string())?;
+    if let Some(len) = probe.content_length {
+        if len > 8 * 1024 * 1024 {
+            return Err(format!("page is too large to explore ({len} bytes)"));
+        }
+    }
+    if let Some(ct) = &probe.content_type {
+        let ct = ct.to_ascii_lowercase();
+        if !ct.contains("html") && !ct.starts_with("text/") {
+            return Err(format!("not a web page (content type {ct})"));
+        }
+    }
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dest = std::env::temp_dir().join(format!("jdm-grabber-{}-{n}.html", std::process::id()));
+    let opts = jdm_engine::DownloadOptions {
+        connections: 1,
+        cancel: std::sync::Arc::new(AtomicBool::new(false)),
+        ..Default::default()
+    };
+    let result = jdm_engine::download(url, &dest, &opts, |_, _, _| {});
+    let html = result
+        .map_err(|e| e.to_string())
+        .and_then(|_| {
+            // Chunked pages have no probe length; cap what we read.
+            let len = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+            if len > 8 * 1024 * 1024 {
+                return Err(format!("page is too large to explore ({len} bytes)"));
+            }
+            std::fs::read(&dest).map_err(|e| e.to_string())
+        })
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    let _ = std::fs::remove_file(&dest);
+    let _ = std::fs::remove_file(jdm_engine::state_path_for(&dest));
+    html
+}
+
+fn run_grabber(config: GrabberConfig) {
+    grab_update(|s| {
+        s.running = true;
+        s.results.clear();
+        s.status = format!("Exploring {} …", config.url);
+    });
+    let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut frontier = vec![config.url.clone()];
+    let mut results: Vec<String> = Vec::new();
+    let mut pages = 0usize;
+    let mut last_error = String::new();
+    for _level in 0..config.depth {
+        let mut next: Vec<String> = Vec::new();
+        for page in frontier {
+            if pages >= 50 || results.len() >= config.max_links {
+                break;
+            }
+            if !visited.insert(page.clone()) {
+                continue;
+            }
+            pages += 1;
+            match fetch_page(&page) {
+                Ok(html) => {
+                    let links = extract_links(&html, &page);
+                    for link in filter_links(links.clone(), &config) {
+                        if !results.contains(&link) {
+                            results.push(link);
+                        }
+                    }
+                    // Follow page-like links one level deeper.
+                    for link in links {
+                        if looks_like_page(&link) && !visited.contains(&link) {
+                            let same = crate::grabber::host_of(&link)
+                                == crate::grabber::host_of(&config.url);
+                            if !config.same_host_only || same {
+                                next.push(link);
+                            }
+                        }
+                    }
+                }
+                Err(e) => last_error = e,
+            }
+            let (found, done_pages) = (results.len(), pages);
+            grab_update(|s| {
+                s.status = format!("Exploring… {done_pages} page(s) read, {found} link(s) found");
+                s.results = results.clone();
+            });
+        }
+        frontier = next;
+        if frontier.is_empty() {
+            break;
+        }
+    }
+    results.truncate(config.max_links);
+    grab_update(|s| {
+        s.running = false;
+        s.results = results.clone();
+        s.status = if results.is_empty() && !last_error.is_empty() {
+            format!("No links found. Last error: {last_error}")
+        } else {
+            format!(
+                "Found {} link(s) from {pages} page(s). Select links (Ctrl+click for several), then Download Selected.",
+                results.len()
+            )
+        };
+    });
+}
+
+unsafe fn grabber_download(hwnd: HWND, selected_only: bool) {
+    let results = GRAB_STATE
+        .lock()
+        .ok()
+        .and_then(|slot| slot.as_ref().map(|s| s.results.clone()))
+        .unwrap_or_default();
+    if results.is_empty() {
+        message(
+            hwnd,
+            "Site Grabber",
+            "Explore a site first — the list is empty.",
+        );
+        return;
+    }
+    let chosen: Vec<String> = if selected_only {
+        let list = dlg_item(hwnd, ID_GRAB_LIST);
+        let count = send_msg(list, LB_GETSELCOUNT, None, None).0;
+        if count <= 0 {
+            message(
+                hwnd,
+                "Site Grabber",
+                "Select at least one link first (Ctrl+click for several), or use Download All.",
+            );
+            return;
+        }
+        let mut indices = vec![0i32; count as usize];
+        send_msg(
+            list,
+            LB_GETSELITEMS,
+            Some(WPARAM(count as usize)),
+            Some(LPARAM(indices.as_mut_ptr() as isize)),
+        );
+        indices
+            .iter()
+            .filter_map(|i| {
+                usize::try_from(*i)
+                    .ok()
+                    .and_then(|i| results.get(i).cloned())
+            })
+            .collect()
+    } else {
+        results
+    };
+    let total = chosen.len();
+    let mut added = 0usize;
+    for url in &chosen {
+        if add_download_url(url) {
+            added += 1;
+        }
+    }
+    message(
+        hwnd,
+        "Site Grabber",
+        &format!("Added {added} of {total} link(s) to the download list."),
+    );
+}
+
+unsafe extern "system" fn grabber_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_TIMER => {
+            refresh_grabber(hwnd);
+            LRESULT(0)
+        }
+        WM_COMMAND => {
+            match wparam.0 & 0xffff {
+                ID_GRAB_EXPLORE => {
+                    let running = GRAB_STATE
+                        .lock()
+                        .map(|slot| slot.as_ref().map(|s| s.running).unwrap_or(false))
+                        .unwrap_or(false);
+                    if running {
+                        return LRESULT(0);
+                    }
+                    let config = GrabberConfig {
+                        url: get_text(dlg_item(hwnd, ID_GRAB_URL)),
+                        depth: get_text(dlg_item(hwnd, ID_GRAB_DEPTH)).parse().unwrap_or(1),
+                        extensions: crate::grabber::normalize_extensions(&get_text(dlg_item(
+                            hwnd,
+                            ID_GRAB_EXT,
+                        ))),
+                        same_host_only: get_check(dlg_item(hwnd, ID_GRAB_SAME_HOST)),
+                        ..Default::default()
+                    }
+                    .sanitized();
+                    let problems = config.validate();
+                    if !problems.is_empty() {
+                        message(hwnd, "Site Grabber", &problems.join("\n"));
+                        return LRESULT(0);
+                    }
+                    std::thread::spawn(move || run_grabber(config));
+                }
+                ID_GRAB_DOWNLOAD_SEL => grabber_download(hwnd, true),
+                ID_GRAB_DOWNLOAD_ALL => grabber_download(hwnd, false),
+                ID_GRAB_CLOSE => {
+                    let _ = SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+                _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            let _ = KillTimer(hwnd, GRAB_TIMER);
+            GRAB_HWND.store(0, Ordering::Relaxed);
+            LRESULT(0)
+        }
+        _ => dialog_tail(&GRAB_HWND, hwnd, msg, wparam, lparam)
+            .unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam)),
     }
 }

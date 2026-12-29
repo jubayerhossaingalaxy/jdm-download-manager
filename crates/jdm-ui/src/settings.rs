@@ -75,7 +75,7 @@ pub struct UiSettings {
     pub capture_clipboard: bool,
     // Downloads
     pub connections: u32,
-    pub speed_limit_kbps: u32, // 0 = unlimited (persisted; engine cap is a later unit)
+    pub speed_limit_kbps: u32, // 0 = unlimited (passed to engine speed_limit_bps)
     pub retry_count: u32,
     pub timeout_secs: u32,
     pub download_folder: String, // empty = Downloads\JDM default

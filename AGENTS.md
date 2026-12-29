@@ -95,10 +95,15 @@ Read this file first, then `docs/clean-room-engine-spec.md` and
 ## Current state (update when it changes)
 
 - Clean-room study study-01–41 is done; audit and spec in `docs/`.
-- Phase 2 v0.2.0 built locally 2026-12-29: 9 crates (core/engine/store/ui/app/
-  msghost/license/update/netmon) + MV3/Firefox extension, HTTPS rustls,
-  tray/dialogs/dark/Direct2D progress, 57 tests passing, clippy clean,
-  Windows GUI exe 3.3MB cross-built, private GitHub repo + CI milestone.
+- Phase 3 v0.3.0 built locally 2026-12-29: HTTP/2 (own client, ALPN),
+  HLS/DASH, HTTP/SOCKS5 proxy, Basic/Digest auth, shared speed limiter,
+  grabber dialog, queue/category properties, autostart registry wiring,
+  110-dialog catalog (36 implemented / 41 generic / 33 catalogued),
+  Inno v0.3.0 script + build.ps1, visual-regression harness (self-test
+  18/18), coverage line 89.51% (core/engine/store, local llvm-cov).
+  89 tests passing, clippy clean Linux + Windows target, Windows GUI
+  exe 3.5MB cross-built, portable zip in dist/. Workflow still in
+  docs/ci (token lacks workflow scope); no repeated CI.
   Real Windows runtime NOT yet verified; owner test pending.
 - Still unproven until build + owner Windows test: scheduler edge
   cases, HLS audio/video separate tracks, native-host absence reason,

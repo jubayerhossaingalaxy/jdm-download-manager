@@ -9,3 +9,11 @@ study/
 *.db-shm
 .DS_Store
 extension/dist/
+# coverage + visual-regression artifacts (reference-main.png stays tracked)
+coverage/
+*.profraw
+*.profdata
+lcov.info
+/jdm-main.png
+/jdm-main.diff.png
+tests/visual/output/

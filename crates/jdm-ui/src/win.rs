@@ -9,8 +9,8 @@
 
 mod dialogs;
 
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::sync::{Arc, Mutex};
@@ -41,6 +41,9 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::catalog::{self, GenericField};
+use crate::engine_adapter::{Credentials, EngineAdapterOptions};
+use crate::props::{category_for_file, CategoryProperties, CATEGORY_NAMES as PROP_CATEGORIES};
 use crate::settings::{Palette, SchedulerSettings, UiSettings};
 
 pub(crate) const ID_ADD: usize = 101;
@@ -58,6 +61,11 @@ pub(crate) const ID_DARK_MODE: usize = 112;
 pub(crate) const ID_PROGRESS: usize = 113;
 pub(crate) const ID_RESUME_ALL: usize = 114;
 pub(crate) const ID_TRAY_SHOW: usize = 115;
+pub(crate) const ID_QUEUE_PROPS: usize = 116;
+pub(crate) const ID_CATEGORY_PROPS: usize = 117;
+pub(crate) const ID_PROPERTIES: usize = 118;
+pub(crate) const ID_CLEAR_COMPLETED: usize = 119;
+pub(crate) const ID_TIPS: usize = 120;
 const ID_CATEGORIES: usize = 201;
 const ID_TABLE: usize = 202;
 const ID_STATUS: usize = 203;
@@ -110,6 +118,15 @@ pub(crate) struct AppState {
     pub(crate) prev_status: Mutex<HashMap<i64, String>>,
     /// True while inside the scheduler's active window (edge trigger).
     pub(crate) scheduler_was_active: Mutex<bool>,
+    /// Session-only logins by host ("proxy" for the proxy login).
+    /// Passwords are never written to the store.
+    pub(crate) session_auth: Mutex<HashMap<String, Credentials>>,
+    /// (download id, url, is_proxy) waiting for an auth prompt on
+    /// the UI thread after an HTTP 401/407.
+    pub(crate) pending_auth: Mutex<VecDeque<(i64, String, bool)>>,
+    /// Downloads already prompted once, so a still-failing login
+    /// (engine sends no Authorization yet) cannot loop dialogs.
+    pub(crate) auth_prompted: Mutex<HashSet<i64>>,
 }
 impl AppState {
     fn refresh_items(&self) {
@@ -233,16 +250,79 @@ pub(crate) fn palette() -> Palette {
     Palette::for_dark(settings().dark_mode)
 }
 
-pub(crate) fn save_ui_settings(new: UiSettings) {
+pub(crate) fn save_ui_settings(new: UiSettings) -> Result<(), String> {
     let app = state();
     if let Ok(store) = app.store.lock() {
         for (key, value) in new.to_pairs() {
             let _ = store.set_setting(key, &value);
         }
     }
+    let start_with_windows = new.start_with_windows;
     if let Ok(mut slot) = app.settings.lock() {
         *slot = new;
+    }
+    // The Options toggle really sets/removes the HKCU Run entry.
+    apply_autostart(start_with_windows)
+}
+
+/// Set or remove JDM's `HKCU\...\CurrentVersion\Run` autostart
+/// entry (current user only, no admin needed). The value is the
+/// quoted exe path; JDM takes no startup arguments yet.
+pub(crate) fn apply_autostart(enabled: bool) -> Result<(), String> {
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+        KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
     };
+    unsafe {
+        let subkey = wide(r"Software\Microsoft\Windows\CurrentVersion\Run");
+        let value_name = wide("Jubayer Download Manager");
+        let mut key = HKEY::default();
+        let status = RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            0,
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut key,
+            None,
+        );
+        if status.0 != 0 {
+            return Err(format!(
+                "opening the Run registry key failed (error {})",
+                status.0
+            ));
+        }
+        let result = if enabled {
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("finding the JDM exe path failed: {e}"))?;
+            let command = wide(&format!("\"{}\"", exe.to_string_lossy()));
+            let bytes: Vec<u8> = command.iter().flat_map(|u| u.to_le_bytes()).collect();
+            let status = RegSetValueExW(key, PCWSTR(value_name.as_ptr()), 0, REG_SZ, Some(&bytes));
+            if status.0 == 0 {
+                Ok(())
+            } else {
+                Err(format!(
+                    "writing the autostart entry failed (error {})",
+                    status.0
+                ))
+            }
+        } else {
+            let status = RegDeleteValueW(key, PCWSTR(value_name.as_ptr()));
+            // 2 = ERROR_FILE_NOT_FOUND: already removed, that is fine.
+            if status.0 == 0 || status.0 == 2 {
+                Ok(())
+            } else {
+                Err(format!(
+                    "removing the autostart entry failed (error {})",
+                    status.0
+                ))
+            }
+        };
+        let _ = RegCloseKey(key);
+        result
+    }
 }
 pub(crate) fn save_scheduler(new: SchedulerSettings) {
     let app = state();
@@ -283,6 +363,7 @@ pub fn run() -> Result<(), String> {
     unsafe {
         let store = Store::open(&data_dir().join("jdm.db")).map_err(|e| e.to_string())?;
         let ui_settings = UiSettings::from_lookup(|k| store.get_setting(k).ok().flatten());
+        let start_with_windows = ui_settings.start_with_windows;
         let scheduler = SchedulerSettings::from_lookup(|k| store.get_setting(k).ok().flatten());
         let app = Arc::new(AppState {
             store: Mutex::new(store),
@@ -294,7 +375,13 @@ pub fn run() -> Result<(), String> {
             scheduler: Mutex::new(scheduler),
             prev_status: Mutex::new(HashMap::new()),
             scheduler_was_active: Mutex::new(false),
+            session_auth: Mutex::new(HashMap::new()),
+            pending_auth: Mutex::new(VecDeque::new()),
+            auth_prompted: Mutex::new(HashSet::new()),
         });
+        // Reconcile the HKCU Run entry with the saved toggle (the exe
+        // may have moved since it was set). Best effort at startup.
+        let _ = apply_autostart(start_with_windows);
         app.refresh_items();
         let _ = STATE.set(app);
 
@@ -584,6 +671,8 @@ unsafe fn build_menu() -> HMENU {
     let _ = AppendMenuW(tasks, MF_STRING, ID_STOP_ALL, w!("Stop All"));
     let _ = AppendMenuW(tasks, MF_SEPARATOR, 0, PCWSTR::null());
     let _ = AppendMenuW(tasks, MF_STRING, ID_DELETE, w!("Delete\tDel"));
+    let _ = AppendMenuW(tasks, MF_STRING, ID_PROPERTIES, w!("Properties"));
+    let _ = AppendMenuW(tasks, MF_STRING, ID_CLEAR_COMPLETED, w!("Clear completed"));
     let _ = AppendMenuW(tasks, MF_SEPARATOR, 0, PCWSTR::null());
     let _ = AppendMenuW(tasks, MF_STRING, ID_EXIT, w!("Exit"));
     let _ = AppendMenuW(menu, MF_POPUP, tasks.0 as usize, w!("Tasks"));
@@ -591,6 +680,13 @@ unsafe fn build_menu() -> HMENU {
     let downloads = CreatePopupMenu().unwrap_or_default();
     let _ = AppendMenuW(downloads, MF_STRING, ID_SCHEDULER, w!("Scheduler"));
     let _ = AppendMenuW(downloads, MF_STRING, ID_GRABBER, w!("Site Grabber"));
+    let _ = AppendMenuW(downloads, MF_STRING, ID_QUEUE_PROPS, w!("Queue Properties"));
+    let _ = AppendMenuW(
+        downloads,
+        MF_STRING,
+        ID_CATEGORY_PROPS,
+        w!("Category Properties"),
+    );
     let _ = AppendMenuW(downloads, MF_STRING, ID_OPTIONS, w!("Options"));
     let _ = AppendMenuW(menu, MF_POPUP, downloads.0 as usize, w!("Downloads"));
 
@@ -600,6 +696,7 @@ unsafe fn build_menu() -> HMENU {
 
     let help = CreatePopupMenu().unwrap_or_default();
     let _ = AppendMenuW(help, MF_STRING, ID_REGISTRATION, w!("Registration"));
+    let _ = AppendMenuW(help, MF_STRING, ID_TIPS, w!("Tips"));
     let _ = AppendMenuW(help, MF_STRING, ID_ABOUT, w!("About JDM"));
     let _ = AppendMenuW(menu, MF_POPUP, help.0 as usize, w!("Help"));
     menu
@@ -895,6 +992,21 @@ pub(crate) fn resume_download(id: i64) {
     }
 }
 
+/// Queue an auth prompt (catalog #32/#33) for the UI thread after
+/// HTTP 401/407. Prompted once per download so it cannot loop while
+/// the engine still sends no Authorization header.
+fn queue_auth_prompt(id: i64, url: &str, proxy: bool) {
+    let app = state();
+    if let Ok(mut prompted) = app.auth_prompted.lock() {
+        if !prompted.insert(id) {
+            return;
+        }
+    }
+    if let Ok(mut pending) = app.pending_auth.lock() {
+        pending.push_back((id, url.to_string(), proxy));
+    };
+}
+
 fn start_download(item: DownloadItem) {
     let app = state();
     let id = item.id.0;
@@ -918,12 +1030,59 @@ fn start_download(item: DownloadItem) {
                 );
             }
         };
+        // Speed limit / proxy / auth from Options via the local
+        // adapter (crate::engine_adapter), converted into the
+        // engine's DownloadOptions fields. Built before probing so
+        // proxy/auth apply to the probe too.
+        let ui = settings();
+        let host = crate::grabber::host_of(&item.url).unwrap_or_default();
+        let (auth, proxy_auth) = app
+            .session_auth
+            .lock()
+            .map(|map| (map.get(&host).cloned(), map.get("proxy").cloned()))
+            .unwrap_or((None, None));
+        let adapter = EngineAdapterOptions::from_settings(&ui, item.connections, auth, proxy_auth);
+        let warnings = adapter.unenforced_warnings(&ui);
+        if !warnings.is_empty() {
+            unsafe { set_status(&format!("Note: {}", warnings.join("; "))) };
+        }
+        let opts = jdm_engine::DownloadOptions {
+            connections: adapter.connections,
+            cancel: Arc::clone(&cancel),
+            proxy: match &adapter.proxy {
+                crate::engine_adapter::ProxyConfig::Manual { host, port, auth } => {
+                    Some(jdm_engine::ProxyConfig {
+                        kind: jdm_engine::ProxyKind::Http,
+                        host: host.clone(),
+                        port: *port,
+                        username: auth.as_ref().map(|c| c.username.clone()),
+                        password: auth.as_ref().map(|c| c.password.clone()),
+                    })
+                }
+                // None, or System (not resolvable in the UI yet;
+                // named in the status-bar warning above).
+                _ => None,
+            },
+            username: adapter.auth.as_ref().map(|c| c.username.clone()),
+            password: adapter.auth.as_ref().map(|c| c.password.clone()),
+            speed_limit_bps: adapter.speed_limit_bps,
+            ..Default::default()
+        };
         set_live(item.downloaded, item.size, 0.0, "Probing");
-        match jdm_engine::probe(&item.url) {
+        match jdm_engine::probe_with_options(&item.url, &opts) {
             Ok(p) => {
                 if let Ok(store) = app.store.lock() {
                     let _ = store.update_probe(item.id, p.content_length, p.resumable);
                 }
+            }
+            Err(jdm_engine::EngineError::Http { status, .. }) if status == 401 || status == 407 => {
+                set_live(item.downloaded, item.size, 0.0, "Authentication required");
+                if let Ok(store) = app.store.lock() {
+                    let _ = store.update_progress(item.id, item.downloaded, DownloadStatus::Error);
+                }
+                app.refresh_items();
+                queue_auth_prompt(id, &item.url, status == 407);
+                return;
             }
             Err(e) => {
                 set_live(item.downloaded, item.size, 0.0, &format!("Error: {e}"));
@@ -934,10 +1093,6 @@ fn start_download(item: DownloadItem) {
                 return;
             }
         }
-        let opts = jdm_engine::DownloadOptions {
-            connections: item.connections,
-            cancel,
-        };
         let app2 = Arc::clone(&app);
         let result = jdm_engine::download(&item.url, &dest, &opts, |downloaded, total, speed| {
             if let Ok(mut live) = app2.live.lock() {
@@ -959,6 +1114,19 @@ fn start_download(item: DownloadItem) {
                     let _ =
                         store.update_progress(item.id, out.downloaded, DownloadStatus::Complete);
                 }
+            }
+            Err(jdm_engine::EngineError::Http { status, .. }) if status == 401 || status == 407 => {
+                let done = app
+                    .live
+                    .lock()
+                    .ok()
+                    .and_then(|l| l.get(&id).map(|p| p.downloaded))
+                    .unwrap_or(0);
+                set_live(done, item.size, 0.0, "Authentication required");
+                if let Ok(store) = app.store.lock() {
+                    let _ = store.update_progress(item.id, done, DownloadStatus::Error);
+                }
+                queue_auth_prompt(id, &item.url, status == 407);
             }
             Err(jdm_engine::EngineError::Cancelled) => {
                 let done = app
@@ -1061,6 +1229,143 @@ unsafe fn on_timer() {
             *slot = active;
         }
     }
+    // Auth prompts queued by worker threads (401/407). One at a
+    // time, and never while another generic dialog is open.
+    if !dialogs::generic_open() {
+        let next = app.pending_auth.lock().ok().and_then(|mut q| q.pop_front());
+        if let Some((id, url, proxy)) = next {
+            let host = if proxy {
+                let h = s.proxy_host.trim().to_string();
+                if h.is_empty() {
+                    "the proxy".to_string()
+                } else {
+                    h
+                }
+            } else {
+                crate::grabber::host_of(&url).unwrap_or_else(|| "the site".into())
+            };
+            let answer = dialogs::show_generic(catalog::auth_prompt(&host, proxy));
+            if answer.button == Some(0) && answer.fields.len() == 2 {
+                let cred = Credentials {
+                    username: answer.fields[0].clone(),
+                    password: answer.fields[1].clone(),
+                };
+                if !cred.username.is_empty() {
+                    let key = if proxy {
+                        "proxy".to_string()
+                    } else {
+                        crate::grabber::host_of(&url).unwrap_or_default()
+                    };
+                    if let Ok(mut map) = app.session_auth.lock() {
+                        map.insert(key, cred);
+                    }
+                    resume_download(id);
+                }
+            }
+        }
+    }
+}
+
+/// Save folder for a category: Category Properties folder if set,
+/// else the default download folder.
+fn download_dir_for(category: &str) -> PathBuf {
+    let app = state();
+    if let Ok(store) = app.store.lock() {
+        if let Ok(Some(folder)) = store.get_setting(&format!("cat.folder.{category}")) {
+            if !folder.trim().is_empty() {
+                return PathBuf::from(folder.trim());
+            }
+        }
+    }
+    download_dir()
+}
+
+fn unique_file_name(folder: &Path, file_name: &str) -> String {
+    if !folder.join(file_name).exists() {
+        return file_name.to_string();
+    }
+    let (stem, ext) = match file_name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem.to_string(), format!(".{ext}")),
+        _ => (file_name.to_string(), String::new()),
+    };
+    for n in 1..1000 {
+        let candidate = format!("{stem} ({n}){ext}");
+        if !folder.join(&candidate).exists() {
+            return candidate;
+        }
+    }
+    file_name.to_string()
+}
+
+/// Add one URL to the list and start it, with the duplicate-URL
+/// (#29) and file-exists (#28) generic dialogs. Used by the Add
+/// dialog and the Site Grabber. Returns true when added.
+pub(crate) unsafe fn add_download_url(url: &str) -> bool {
+    let url = url.trim();
+    if url.is_empty() {
+        return false;
+    }
+    let app = state();
+    let duplicate = app
+        .items
+        .lock()
+        .map(|items| items.iter().any(|i| i.url == url))
+        .unwrap_or(false);
+    if duplicate {
+        let answer = dialogs::show_generic(catalog::duplicate_url(url));
+        if answer.button != Some(0) {
+            return false;
+        }
+    }
+    let mut file_name = jdm_core::file_name_from_url(url);
+    // Category from the user's (possibly edited) extension lists.
+    let cats: Vec<CategoryProperties> = PROP_CATEGORIES
+        .iter()
+        .map(|name| match app.store.lock() {
+            Ok(store) => {
+                CategoryProperties::from_lookup(name, |k| store.get_setting(k).ok().flatten())
+            }
+            Err(_) => CategoryProperties::defaults_for(name),
+        })
+        .collect();
+    let category = category_for_file(&file_name, &cats)
+        .unwrap_or("General")
+        .to_string();
+    let folder = download_dir_for(&category);
+    let dest = folder.join(&file_name);
+    if dest.exists() {
+        let answer = dialogs::show_generic(catalog::file_exists(&file_name));
+        match answer.button {
+            Some(0) => {
+                // Overwrite: remove the old file and its resume state.
+                let _ = std::fs::remove_file(&dest);
+                let _ = std::fs::remove_file(jdm_engine::state_path_for(&dest));
+            }
+            Some(1) => file_name = unique_file_name(&folder, &file_name),
+            Some(2) => {} // Resume: keep file + state, engine continues
+            _ => return false,
+        }
+    }
+    let mut item = DownloadItem::new(
+        url.to_string(),
+        file_name,
+        folder.to_string_lossy().into_owned(),
+    );
+    item.category = category;
+    item.connections = settings().connections;
+    if let Ok(store) = app.store.lock() {
+        if let Ok(new_id) = store.insert_download(&item) {
+            item.id = new_id;
+        }
+    }
+    app.refresh_items();
+    if item.id.0 > 0 {
+        start_download(item);
+        refresh_table();
+        true
+    } else {
+        false
+    }
 }
 
 unsafe fn add_url_dialog(parent: HWND) {
@@ -1134,22 +1439,7 @@ unsafe extern "system" fn add_url_proc(
                         .trim()
                         .to_string();
                     if !url.is_empty() {
-                        let app = state();
-                        let file_name = jdm_core::file_name_from_url(&url);
-                        let folder = download_dir().to_string_lossy().into_owned();
-                        let mut item = DownloadItem::new(url, file_name, folder);
-                        // Options defaults apply to new downloads.
-                        item.connections = settings().connections;
-                        if let Ok(store) = app.store.lock() {
-                            if let Ok(new_id) = store.insert_download(&item) {
-                                item.id = new_id;
-                            }
-                        }
-                        app.refresh_items();
-                        if item.id.0 > 0 {
-                            start_download(item);
-                        }
-                        refresh_table();
+                        add_download_url(&url);
                     }
                 }
                 let _ = DestroyWindow(hwnd);
@@ -1219,18 +1509,29 @@ unsafe fn on_command(hwnd: HWND, id: usize) {
         }
         ID_DELETE => {
             if let Some(did) = selected_download_id() {
+                let snapshot = download_snapshot(did);
+                let mut delete_file = false;
                 if settings().confirm_delete {
-                    let answer = MessageBoxW(
-                        hwnd,
-                        w!("Delete the selected download from the list?"),
-                        w!("Confirm Delete"),
-                        MB_YESNO | MB_ICONQUESTION,
-                    );
-                    if answer != IDYES {
-                        return;
+                    let name = snapshot
+                        .as_ref()
+                        .map(|(item, _)| item.file_name.clone())
+                        .unwrap_or_default();
+                    // Catalog #17: list only / list+file / cancel.
+                    let answer = dialogs::show_generic(catalog::delete_download_choice(&name));
+                    match answer.button {
+                        Some(0) => {}
+                        Some(1) => delete_file = true,
+                        _ => return,
                     }
                 }
                 stop_download(did);
+                if delete_file {
+                    if let Some((item, _)) = snapshot {
+                        let dest = PathBuf::from(&item.folder).join(&item.file_name);
+                        let _ = std::fs::remove_file(&dest);
+                        let _ = std::fs::remove_file(jdm_engine::state_path_for(&dest));
+                    }
+                }
                 if let Ok(store) = app.store.lock() {
                     let _ = store.delete_download(jdm_core::DownloadId(did));
                 }
@@ -1238,19 +1539,101 @@ unsafe fn on_command(hwnd: HWND, id: usize) {
                 refresh_table();
             }
         }
+        ID_CLEAR_COMPLETED => {
+            let completed: Vec<i64> = app
+                .items
+                .lock()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter(|i| i.status == DownloadStatus::Complete)
+                        .map(|i| i.id.0)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if completed.is_empty() {
+                message(
+                    hwnd,
+                    "Clear Completed",
+                    "No completed downloads in the list.",
+                );
+            } else {
+                let answer = dialogs::show_generic(catalog::confirm(
+                    "Clear Completed",
+                    &format!(
+                        "Remove {} completed download(s) from the list? Files on disk are kept.",
+                        completed.len()
+                    ),
+                    "Clear completed",
+                ));
+                if answer.button == Some(0) {
+                    if let Ok(store) = app.store.lock() {
+                        for did in completed {
+                            let _ = store.delete_download(jdm_core::DownloadId(did));
+                        }
+                    }
+                    app.refresh_items();
+                    refresh_table();
+                }
+            }
+        }
+        ID_PROPERTIES => {
+            if let Some(did) = selected_download_id() {
+                if let Some((item, live)) = download_snapshot(did) {
+                    let downloaded = live
+                        .as_ref()
+                        .map(|l| l.downloaded)
+                        .unwrap_or(item.downloaded);
+                    let total = live.as_ref().and_then(|l| l.total).or(item.size);
+                    let fields = vec![
+                        GenericField::read_only("File name:", &item.file_name),
+                        GenericField::read_only("URL:", &item.url),
+                        GenericField::read_only("Save folder:", &item.folder),
+                        GenericField::read_only("Category:", &item.category),
+                        GenericField::read_only("Status:", item.status.as_str()),
+                        GenericField::read_only(
+                            "Size:",
+                            &total.map(format_size).unwrap_or_else(|| "unknown".into()),
+                        ),
+                        GenericField::read_only("Downloaded:", &format_size(downloaded)),
+                        GenericField::read_only("Connections:", &item.connections.to_string()),
+                        GenericField::read_only(
+                            "Resume supported:",
+                            if item.resumable {
+                                "yes"
+                            } else {
+                                "no / unknown"
+                            },
+                        ),
+                        GenericField::read_only("Description:", &item.description),
+                    ];
+                    dialogs::show_generic(catalog::properties("Download Properties", fields));
+                }
+            } else {
+                message(hwnd, "Download Properties", "Select a download first.");
+            }
+        }
+        ID_QUEUE_PROPS => dialogs::show_queue_properties(),
+        ID_CATEGORY_PROPS => {
+            let filter = app
+                .category_filter
+                .lock()
+                .map(|f| f.clone())
+                .unwrap_or_default();
+            dialogs::show_category_properties(&filter);
+        }
+        ID_TIPS => {
+            dialogs::show_generic(catalog::tips());
+        }
         ID_SCHEDULER => dialogs::show_scheduler(),
-        ID_GRABBER => message(
-            hwnd,
-            "Site Grabber",
-            "Site Grabber is planned for a later phase. Not in this build yet.",
-        ),
+        ID_GRABBER => dialogs::show_grabber(),
         ID_OPTIONS => dialogs::show_options(),
         ID_REGISTRATION => dialogs::show_registration(),
         ID_ABOUT => dialogs::show_about(),
         ID_DARK_MODE => {
             let mut s = settings();
             s.dark_mode = !s.dark_mode;
-            save_ui_settings(s);
+            let _ = save_ui_settings(s);
             apply_theme();
         }
         ID_CATEGORIES => {
@@ -1292,7 +1675,14 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_COMMAND => {
-            on_command(hwnd, wparam.0 & 0xffff);
+            let id = wparam.0 & 0xffff;
+            let notify = (wparam.0 >> 16) & 0xffff;
+            // LBN_DBLCLK = 2 on the category list.
+            if id == ID_CATEGORIES && notify == 2 {
+                on_command(hwnd, ID_CATEGORY_PROPS);
+            } else {
+                on_command(hwnd, id);
+            }
             LRESULT(0)
         }
         WM_NOTIFY => {
