@@ -325,3 +325,18 @@ never a Linux-only claim.
   close-to-tray hides only when the tray icon really exists;
   WM_DESTROY/WM_QUIT log the tagged close reason. Real Windows
   runtime unverified; owner startup.log last lines if it still closes.
+- v0.6.18 installer locked-driver fix (2026-12-30, owner screenshot:
+  NSIS "Error opening file for writing: ...\WinDivert64.sys" on
+  upgrade): installer/jdm.nsi now kills JDM + helpers and stops AND
+  deletes the WinDivert service (with sleeps) BEFORE extracting;
+  bulk copy uses SetOverwrite try so a still-locked file is skipped,
+  never Abort/Retry/Ignore; WinDivert64.sys/WinDivert32.sys/
+  WinDivert.dll install via InstallDriverFile macro: skip when the
+  installed copy's SHA-256 already matches the staged official
+  2.2.2 file, rename old aside (.old, Delete /REBOOTOK) when
+  possible, else extract to .new + Rename /REBOOTOK (replacement on
+  reboot, MUI reboot prompt). Uninstall stops/deletes the service
+  with sleeps and Delete /REBOOTOK for driver files. Driver section
+  recreates the service after install. NSIS Setup v0.6.18 built on
+  Linux (makensis), package 185/190 extra 0. Real Windows upgrade
+  over a running WinDivert service unverified; owner test owed.
