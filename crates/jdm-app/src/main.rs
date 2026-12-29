@@ -3,7 +3,10 @@
 
 fn main() {
     if let Err(e) = jdm_ui::run() {
-        eprintln!("JDM: {e}");
+        // R2 (BUG-FN-04): the GUI subsystem has no console — an
+        // eprintln! was invisible. Show a message box (plus a log
+        // line) before exiting with code 1.
+        jdm_ui::show_startup_error(&e);
         std::process::exit(1);
     }
 }

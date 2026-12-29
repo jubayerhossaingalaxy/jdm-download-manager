@@ -21,7 +21,7 @@ function build(target, manifestSource) {
   mkdirSync(join(out, "icons"), { recursive: true });
 
   cpSync(join(root, manifestSource), join(out, "manifest.json"));
-  for (const file of ["service-worker.js", "content.js", "popup.html", "popup.js", "popup.css"]) {
+  for (const file of ["service-worker.js", "content.js"]) {
     cpSync(join(root, "chrome-edge", file), join(out, file));
   }
   cpSync(join(root, "shared", "protocol.js"), join(out, "shared", "protocol.js"));

@@ -44,9 +44,24 @@ impl Store {
                connections INTEGER NOT NULL DEFAULT 8,
                resumable INTEGER NOT NULL DEFAULT 0,
                description TEXT NOT NULL DEFAULT '',
+               referer TEXT,
                last_try_unix INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);",
         )?;
+        // Migration v1: referer column (browser capture, 2026-12).
+        // Databases created before v1 have no `referer` column; new
+        // databases get it from the CREATE above, so the ALTER runs
+        // only for old files.
+        let has_referer: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('downloads') WHERE name='referer'",
+            [],
+            |r| r.get(0),
+        )?;
+        if has_referer == 0 {
+            self.conn
+                .execute_batch("ALTER TABLE downloads ADD COLUMN referer TEXT;")?;
+        }
+        self.conn.execute_batch("PRAGMA user_version=1;")?;
         for cat in Category::defaults() {
             self.conn.execute(
                 "INSERT OR IGNORE INTO categories(id,name,folder,extensions) VALUES(?1,?2,?3,?4)",
@@ -58,13 +73,14 @@ impl Store {
 
     pub fn insert_download(&self, item: &DownloadItem) -> rusqlite::Result<DownloadId> {
         self.conn.execute(
-            "INSERT INTO downloads(url,file_name,folder,category,size,downloaded,status,connections,resumable,description,last_try_unix)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+            "INSERT INTO downloads(url,file_name,folder,category,size,downloaded,status,connections,resumable,description,referer,last_try_unix)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
             params![
                 item.url, item.file_name, item.folder, item.category,
                 item.size.map(|s| s as i64), item.downloaded as i64,
                 item.status.as_str(), item.connections as i64,
-                item.resumable as i64, item.description, item.last_try_unix
+                item.resumable as i64, item.description,
+                item.referer.as_deref(), item.last_try_unix
             ],
         )?;
         Ok(DownloadId(self.conn.last_insert_rowid()))
@@ -112,7 +128,7 @@ impl Store {
 
     pub fn list_downloads(&self) -> rusqlite::Result<Vec<DownloadItem>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id,url,file_name,folder,category,size,downloaded,status,connections,resumable,description,last_try_unix
+            "SELECT id,url,file_name,folder,category,size,downloaded,status,connections,resumable,description,referer,last_try_unix
              FROM downloads ORDER BY id",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -128,7 +144,8 @@ impl Store {
                 connections: r.get::<_, i64>(8)? as u32,
                 resumable: r.get::<_, i64>(9)? != 0,
                 description: r.get(10)?,
-                last_try_unix: r.get(11)?,
+                referer: r.get(11)?,
+                last_try_unix: r.get(12)?,
             })
         })?;
         rows.collect()
@@ -281,6 +298,49 @@ mod tests_cov {
         // Delete middle only.
         assert!(store.delete_download(ids[3]).unwrap());
         assert_eq!(store.list_downloads().unwrap().len(), 6);
+    }
+
+    #[test]
+    fn referer_roundtrip_and_migration_from_v0() {
+        let dir = std::env::temp_dir().join(format!("jdm-store-ref-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("jdm.db");
+        // v0 database: the pre-referer schema, one row inside.
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE downloads(
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   url TEXT NOT NULL, file_name TEXT NOT NULL, folder TEXT NOT NULL,
+                   category TEXT NOT NULL DEFAULT 'General',
+                   size INTEGER, downloaded INTEGER NOT NULL DEFAULT 0,
+                   status TEXT NOT NULL DEFAULT 'Queued',
+                   connections INTEGER NOT NULL DEFAULT 8,
+                   resumable INTEGER NOT NULL DEFAULT 0,
+                   description TEXT NOT NULL DEFAULT '',
+                   last_try_unix INTEGER NOT NULL DEFAULT 0);
+                 INSERT INTO downloads(url,file_name,folder) VALUES('http://h/a','a','f');",
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let list = store.list_downloads().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].referer, None);
+        // New row with a referer survives a reopen (migration idempotent).
+        let mut item = DownloadItem::new("http://h/b", "b", "f");
+        item.referer = Some("https://page.example/watch".into());
+        store.insert_download(&item).unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        let list = store.list_downloads().unwrap();
+        assert_eq!(
+            list[1].referer.as_deref(),
+            Some("https://page.example/watch")
+        );
+        assert_eq!(list[0].referer, None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

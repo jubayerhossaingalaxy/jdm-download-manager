@@ -115,17 +115,13 @@ impl QueueProperties {
         .sanitized()
     }
 
+    /// R8 (BUG-FN-22): timing fields (enabled, parallel cap, start /
+    /// stop, days) live ONLY in the scheduler settings — the Queue
+    /// Properties save used to write a second, stale copy that
+    /// overwrote Scheduler ▸ Apply on the next save.
     pub fn to_pairs(&self) -> Vec<(&'static str, String)> {
         vec![
             ("queue.main.name", self.name.clone()),
-            ("queue.main.enabled", (self.enabled as u8).to_string()),
-            ("queue.main.max_parallel", self.max_parallel.to_string()),
-            ("queue.main.start_minute", self.start_minute.to_string()),
-            (
-                "queue.main.stop_minute",
-                self.stop_minute.map(|m| m.to_string()).unwrap_or_default(),
-            ),
-            ("queue.main.days_mask", self.days_mask.to_string()),
             (
                 "queue.main.speed_limit_kbps",
                 self.speed_limit_kbps.to_string(),
@@ -146,23 +142,13 @@ impl QueueProperties {
         let n = |k: &str| get(k).and_then(|v| v.parse::<u32>().ok());
         Self {
             name: get("queue.main.name").unwrap_or(d.name),
-            enabled: match get("queue.main.enabled").as_deref() {
-                Some("1") => true,
-                Some("0") => false,
-                _ => sched.enabled,
-            },
-            max_parallel: n("queue.main.max_parallel").unwrap_or(sched.max_parallel),
-            start_minute: n("queue.main.start_minute")
-                .map(|v| v as u16)
-                .unwrap_or(sched.start_minute),
-            stop_minute: match get("queue.main.stop_minute") {
-                Some(v) if !v.is_empty() => v.parse().ok().or(sched.stop_minute),
-                Some(_) => None,
-                None => sched.stop_minute,
-            },
-            days_mask: n("queue.main.days_mask")
-                .map(|v| v as u8)
-                .unwrap_or(sched.days_mask),
+            // R8 (BUG-FN-22): timing always comes from the scheduler —
+            // one source of truth for both dialogs.
+            enabled: sched.enabled,
+            max_parallel: sched.max_parallel,
+            start_minute: sched.start_minute,
+            stop_minute: sched.stop_minute,
+            days_mask: sched.days_mask,
             speed_limit_kbps: n("queue.main.speed_limit_kbps").unwrap_or(0),
             on_complete: QueueCompleteAction::from_u32(n("queue.main.on_complete").unwrap_or(0)),
             run_program: get("queue.main.run_program").unwrap_or_default(),
@@ -296,10 +282,24 @@ mod tests {
         assert_eq!(q.name, "Night queue");
         assert_eq!(q.max_parallel, 32);
         assert_eq!(q.days_mask, 0x7F);
+        let sched_view = SchedulerSettings {
+            enabled: true,
+            start_minute: 23 * 60,
+            max_parallel: 32,
+            ..Default::default()
+        };
+        // R8 (BUG-FN-22): the store round-trip carries only the
+        // queue-owned fields; timing always mirrors the scheduler.
         let map = map_of(q.to_pairs());
-        let back =
-            QueueProperties::from_lookup(|k| map.get(k).cloned(), &SchedulerSettings::default());
-        assert_eq!(q, back);
+        assert!(!map.contains_key("queue.main.enabled"));
+        assert!(!map.contains_key("queue.main.days_mask"));
+        let back = QueueProperties::from_lookup(|k| map.get(k).cloned(), &sched_view);
+        assert_eq!(q.name, back.name);
+        assert_eq!(q.speed_limit_kbps, back.speed_limit_kbps);
+        assert_eq!(q.on_complete, back.on_complete);
+        assert!(back.enabled);
+        assert_eq!(back.max_parallel, 32);
+        assert_eq!(back.start_minute, 23 * 60);
         let sched = q.to_scheduler();
         assert!(sched.enabled && sched.shutdown_after_queue && sched.stop_minute.is_none());
     }

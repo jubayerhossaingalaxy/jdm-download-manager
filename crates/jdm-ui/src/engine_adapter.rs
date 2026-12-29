@@ -142,15 +142,13 @@ impl EngineAdapterOptions {
     /// no engine field yet. Empty when everything configured is
     /// actually passed through.
     pub fn unenforced_warnings(&self, settings: &UiSettings) -> Vec<&'static str> {
+        // R9 (SEC-12): custom User-Agent is now passed to the engine.
         let mut warnings = Vec::new();
         match &self.proxy {
             ProxyConfig::None if settings.proxy_mode == 2 => {
                 warnings.push("manual proxy selected but no host entered; downloading direct")
             }
             _ => {}
-        }
-        if self.user_agent.is_some() {
-            warnings.push("custom User-Agent is saved but the engine has no field for it yet");
         }
         warnings
     }
@@ -204,9 +202,9 @@ mod tests {
             }
             other => panic!("expected manual proxy, got {other:?}"),
         }
-        // Speed + manual proxy are enforced by the engine now;
-        // only the custom User-Agent is not.
-        assert_eq!(opts.unenforced_warnings(&s).len(), 1);
+        // R9 (SEC-12): the User-Agent reaches the engine too, so
+        // nothing configured by the user stays unenforced here.
+        assert!(opts.unenforced_warnings(&s).is_empty());
 
         let plain = UiSettings::default();
         let opts = EngineAdapterOptions::from_settings(&plain, 8, None, None);

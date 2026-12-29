@@ -2,6 +2,9 @@
 name = "jdm-app"
 version.workspace = true
 edition.workspace = true
+# BUG-ARCH-06: pinned toolchain floor — LazyLock (1.80) and inline
+# const in statics are used by the UI crate.
+rust-version = "1.80"
 license.workspace = true
 
 [[bin]]

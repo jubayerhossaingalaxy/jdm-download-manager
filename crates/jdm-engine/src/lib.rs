@@ -200,6 +200,12 @@ fn parse_authority(
 }
 
 pub fn parse_url(url: &str) -> Result<ParsedUrl> {
+    // SEC-01: CR/LF (and other control characters) in a URL would end
+    // up in the HTTP/1.1 request line or headers — reject them before
+    // anything is parsed (request-line/header injection).
+    if url.chars().any(|c| c.is_control()) {
+        return Err(EngineError::InvalidUrl(url.to_string()));
+    }
     let (scheme, rest) = url
         .split_once("://")
         .ok_or_else(|| EngineError::InvalidUrl(url.to_string()))?;
@@ -288,6 +294,10 @@ pub struct ProbeResult {
     pub final_url: String,
     /// True when the probe response arrived over HTTP/2.
     pub http2: bool,
+    /// SEC-02: ETag or Last-Modified of the current remote file. When
+    /// a later probe sees a different value, the remote file changed —
+    /// a saved resume state for the old bytes must not be reused.
+    pub validator: Option<String>,
 }
 
 struct ResponseHead {
@@ -535,6 +545,13 @@ pub struct DownloadOptions {
     /// Origin credentials; override URL userinfo when set.
     pub username: Option<String>,
     pub password: Option<String>,
+    /// Referer header for every request of this download (browser
+    /// capture). Values containing control characters are ignored —
+    /// they can never come from our own extension.
+    pub referer: Option<String>,
+    /// SEC-12: per-request User-Agent override (Options ▸ Connection).
+    /// Falls back to the JDM default when unset.
+    pub user_agent: Option<String>,
     /// Global speed cap in bytes/sec (`None` or `Some(0)` = unlimited).
     /// Ignored when `limiter` is set.
     pub speed_limit_bps: Option<u64>,
@@ -560,6 +577,8 @@ impl Default for DownloadOptions {
             use_system_proxy: false,
             username: None,
             password: None,
+            referer: None,
+            user_agent: None,
             speed_limit_bps: None,
             limiter: None,
             prefer_http2: true,
@@ -577,6 +596,10 @@ pub(crate) struct Ctx {
     pub use_system_proxy: bool,
     pub username: Option<String>,
     pub password: Option<String>,
+    pub referer: Option<String>,
+    pub user_agent: Option<String>,
+    /// SEC-02 defense in depth: If-Range for segmented resumes.
+    pub(crate) if_range: Option<String>,
     auth_origin: Option<(String, String, u16)>,
     pub limiter: Option<Arc<RateLimiter>>,
     pub cancel: Arc<AtomicBool>,
@@ -598,6 +621,9 @@ impl Ctx {
             use_system_proxy: opts.use_system_proxy,
             username: opts.username.clone(),
             password: opts.password.clone(),
+            referer: opts.referer.clone(),
+            user_agent: opts.user_agent.clone(),
+            if_range: None,
             auth_origin: None,
             limiter,
             cancel: Arc::clone(&opts.cancel),
@@ -1216,10 +1242,17 @@ fn request_once(
     let mut extra: Vec<(String, String)> = vec![
         (
             "user-agent".into(),
-            "JDM/0.2 (Jubayer Download Manager)".into(),
+            ctx.user_agent
+                .clone()
+                .unwrap_or_else(|| "JDM/0.2 (Jubayer Download Manager)".into()),
         ),
         ("accept".into(), "*/*".into()),
     ];
+    if let Some(referer) = &ctx.referer {
+        if !referer.chars().any(|c| c.is_control()) && referer.len() <= 8192 {
+            extra.push(("referer".into(), referer.clone()));
+        }
+    }
     if let Some((a, b)) = range {
         // Closed range `bytes=a-b`, or open-ended `bytes=a-` (to EOF)
         // when the end is unknown (DASH SegmentBase media tail).
@@ -1228,6 +1261,11 @@ fn request_once(
             None => format!("bytes={a}-"),
         };
         extra.push(("range".into(), value));
+        // SEC-02: pin this range to the validated remote file; a
+        // changed server answers 200 and the worker refuses it.
+        if let Some(v) = &ctx.if_range {
+            extra.push(("if-range".into(), v.clone()));
+        }
     }
     if let Some(auth) = authorization {
         extra.push(("authorization".into(), auth.to_string()));
@@ -1374,8 +1412,14 @@ pub(crate) fn request_follow(
 }
 
 fn read_head<R: BufRead>(reader: &mut R) -> Result<ResponseHead> {
+    // SEC-03: cap the whole head at 64 KiB like the CONNECT reader so a
+    // malicious server cannot exhaust memory with an endless header
+    // block.
+    const MAX_HEAD_BYTES: usize = 64 * 1024;
+    let mut total = 0usize;
     let mut line = String::new();
     reader.read_line(&mut line)?;
+    total += line.len();
     let status: u16 = line
         .split_whitespace()
         .nth(1)
@@ -1387,6 +1431,10 @@ fn read_head<R: BufRead>(reader: &mut R) -> Result<ResponseHead> {
         let n = reader.read_line(&mut line)?;
         if n == 0 || line == "\r\n" || line == "\n" {
             break;
+        }
+        total += n;
+        if total > MAX_HEAD_BYTES {
+            return Err(EngineError::Protocol("response head exceeds 64 KiB".into()));
         }
         if let Some((k, v)) = line.split_once(':') {
             headers.push((k.trim().to_string(), v.trim().to_string()));
@@ -1463,6 +1511,13 @@ fn probe_ctx(url: &str, ctx: &Ctx) -> Result<ProbeResult> {
     let file_name = head
         .get("content-disposition")
         .and_then(file_name_from_disposition);
+    // SEC-02: prefer ETag, fall back to Last-Modified; strip control
+    // characters so the value can never forge extra header lines.
+    let validator = head
+        .get("etag")
+        .or_else(|| head.get("last-modified"))
+        .map(|v| v.chars().filter(|c| !c.is_control()).collect::<String>())
+        .filter(|v| !v.is_empty());
 
     // Prove Range support with a real 1-byte request when size is known,
     // or learn the size that way when HEAD was refused/unclear.
@@ -1493,6 +1548,7 @@ fn probe_ctx(url: &str, ctx: &Ctx) -> Result<ProbeResult> {
         file_name,
         final_url,
         http2,
+        validator,
     })
 }
 
@@ -1530,6 +1586,11 @@ pub struct ResumeState {
     pub total: u64,
     /// (start, end_inclusive, done_bytes_from_start)
     pub segments: Vec<(u64, u64, u64)>,
+    /// SEC-02: validator (ETag/Last-Modified) of the remote file the
+    /// segments belong to. `None` for state files written by older
+    /// versions — those resume only when the probe cannot disprove
+    /// the match (see `download_segmented`).
+    pub validator: Option<String>,
 }
 
 impl ResumeState {
@@ -1541,6 +1602,9 @@ impl ResumeState {
     }
     pub fn save(&self, path: &Path) -> Result<()> {
         let mut s = format!("jdmstate=1\nurl={}\ntotal={}\n", self.url, self.total);
+        if let Some(v) = &self.validator {
+            s.push_str(&format!("validator={v}\n"));
+        }
         for (a, b, done) in &self.segments {
             s.push_str(&format!("seg={a},{b},{done}\n"));
         }
@@ -1566,6 +1630,13 @@ impl ResumeState {
                 }
             }
         }
+        let mut validator = None;
+        let _ = &validator;
+        for line in text.lines() {
+            if let Some(v) = line.strip_prefix("validator=") {
+                validator = Some(v.to_string());
+            }
+        }
         if url.is_empty() || total == 0 || segments.is_empty() {
             return None;
         }
@@ -1573,6 +1644,7 @@ impl ResumeState {
             url,
             total,
             segments,
+            validator,
         })
     }
 }
@@ -1712,6 +1784,7 @@ where
             opts.connections,
             &ctx,
             &mut on_progress,
+            probe.validator.as_deref(),
         ),
         _ => download_single(
             &probe.final_url,
@@ -1730,13 +1803,70 @@ fn download_segmented<F>(
     connections: u32,
     ctx: &Ctx,
     on_progress: &mut F,
+    probe_validator: Option<&str>,
 ) -> Result<DownloadOutcome>
 where
     F: FnMut(u64, Option<u64>, f64, Vec<(u64, u64, u64)>),
 {
     let state_path = state_path_for(dest);
+    // SEC-11/CORE-02: a corrupt or hand-edited state file must not be
+    // trusted — every segment must be inside the file, no gaps/overlaps
+    // in the plan, and `end - start` can then never underflow. Bad
+    // tables fall back to a fresh plan (the download restarts).
+    fn segments_valid(total: u64, segments: &[(u64, u64, u64)]) -> bool {
+        let mut prev_end: Option<u64> = None;
+        for (a, b, done) in segments {
+            if *a > *b || *b >= total || *done > *b - *a + 1 {
+                return false;
+            }
+            if let Some(prev) = prev_end {
+                if *a != prev + 1 {
+                    return false;
+                }
+            }
+            prev_end = Some(*b);
+        }
+        segments
+            .iter()
+            .map(|s| s.0)
+            .min()
+            .is_some_and(|first| first == 0)
+            && prev_end.is_some_and(|last| last == total - 1)
+    }
     let mut state = ResumeState::load(&state_path)
         .filter(|s| s.url == url && s.total == total && dest.exists())
+        .filter(|s| segments_valid(s.total, &s.segments))
+        // SEC-02: the probe knows the remote file's validator. A saved
+        // state carrying a DIFFERENT validator means the remote file
+        // changed since those bytes were downloaded — resume must not
+        // stitch old and new bytes together: discard the state and
+        // restart from zero instead.
+        .map(|mut s| {
+            match (s.validator.clone(), probe_validator) {
+                // Same validator: bytes belong together, keep resuming.
+                (Some(old), Some(pv)) if old == pv => {}
+                // Stored validator differs: the remote file changed —
+                // restart from zero instead of corrupting the file.
+                (Some(_), Some(pv)) => {
+                    s = ResumeState {
+                        url: url.to_string(),
+                        total,
+                        segments: plan_segments(total, connections)
+                            .into_iter()
+                            .map(|(a, b)| (a, b, 0))
+                            .collect(),
+                        validator: Some(pv.to_string()),
+                    };
+                }
+                // State file predates validators: adopt the current one
+                // and keep resuming (nothing better is knowable).
+                (None, Some(pv)) => {
+                    s.validator = Some(pv.to_string());
+                }
+                _ => {}
+            }
+            s
+        })
         .unwrap_or_else(|| ResumeState {
             url: url.to_string(),
             total,
@@ -1744,6 +1874,7 @@ where
                 .into_iter()
                 .map(|(a, b)| (a, b, 0))
                 .collect(),
+            validator: probe_validator.map(|v| v.to_string()),
         });
     // Pre-size the file (sparse where the FS supports it) so workers can
     // write at offsets immediately — no assembly step at the end.
@@ -1757,6 +1888,10 @@ where
             f.set_len(total)?;
         }
     }
+    // SEC-02 (defense in depth): segment ranges carry If-Range so a
+    // file swapped mid-download cannot be stitched into the old bytes.
+    let mut ctx = ctx.clone();
+    ctx.if_range = state.validator.clone();
     let downloaded = Arc::new(AtomicU64::new(state.downloaded()));
     let seg_done: Vec<Arc<AtomicU64>> = state
         .segments
@@ -1817,6 +1952,11 @@ where
     let mut meter = SpeedMeter::new();
     // Poll progress while workers run; persist resume state periodically.
     let mut first_err: Option<EngineError> = None;
+    // BUG-PERF-02: the state file used to be rewritten every 100 ms
+    // (10 writes/sec on a synced folder). Progress still ticks at
+    // 100 ms; the on-disk state is written at most once per second and
+    // once more on the final iteration.
+    let mut last_state_write = std::time::Instant::now() - Duration::from_secs(1);
     loop {
         let running = handles.iter().any(|h| !h.is_finished());
         let now = downloaded.load(Ordering::Relaxed);
@@ -1824,7 +1964,10 @@ where
         for (i, s) in state.segments.iter_mut().enumerate() {
             s.2 = seg_done[i].load(Ordering::Relaxed);
         }
-        let _ = state.save(&state_path);
+        if !running || last_state_write.elapsed() >= Duration::from_secs(1) {
+            let _ = state.save(&state_path);
+            last_state_write = std::time::Instant::now();
+        }
         if !running {
             break;
         }
@@ -2148,6 +2291,97 @@ mod tests {
         assert_eq!(std::fs::read(&dest).unwrap(), data);
     }
 
+    fn read_head(stream: &std::net::TcpStream) -> (String, Vec<(String, String)>) {
+        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        let _ = reader.read_line(&mut line);
+        let mut headers = Vec::new();
+        loop {
+            let mut l = String::new();
+            if reader.read_line(&mut l).unwrap_or(0) == 0 || l == "\r\n" {
+                break;
+            }
+            if let Some((k, v)) = l.split_once(':') {
+                headers.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
+            }
+        }
+        (line.trim().to_string(), headers)
+    }
+
+    #[test]
+    fn referer_header_sent_and_control_chars_dropped() {
+        // Plain HTTP server that answers every request and records the
+        // request heads (the engine may open several connections).
+        let run = |referer: Option<&str>| -> Vec<(String, Vec<(String, String)>)> {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let heads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let record = std::sync::Arc::clone(&heads);
+            // Accept loop runs for the whole test; the thread is left
+            // blocked in accept when the test ends (listener dropped).
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let record = std::sync::Arc::clone(&record);
+                    std::thread::spawn(move || {
+                        let head = read_head(&stream);
+                        use std::io::Write;
+                        let body = b"hello";
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let mut s = stream;
+                        let _ = s.write_all(resp.as_bytes());
+                        let _ = s.write_all(body);
+                        if let Ok(mut all) = record.lock() {
+                            all.push(head);
+                        }
+                    });
+                }
+            });
+            let url = format!("http://{addr}/file.bin");
+            let dest = temp_dest(if referer.is_some() {
+                "referer-clean"
+            } else {
+                "referer-evil"
+            });
+            let _ = std::fs::remove_file(&dest);
+            let opts = DownloadOptions {
+                referer: referer.map(|s| s.to_string()),
+                ..Default::default()
+            };
+            download(&url, &dest, &opts, |_, _, _| {}).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            let seen = heads.lock().unwrap().clone();
+            seen
+        };
+
+        // A referer containing CR/LF must be dropped (header injection).
+        let heads = run(Some("https://page.example/watch\r\nX-Evil: 1"));
+        assert!(!heads.is_empty(), "server saw no request");
+        for (line, headers) in &heads {
+            let referer = headers.iter().find(|(k, _)| k == "referer");
+            assert!(
+                referer.is_none(),
+                "CR/LF referer must be dropped, got {referer:?} on {line}"
+            );
+        }
+
+        // A clean referer is forwarded on every request.
+        let heads = run(Some("https://page.example/watch"));
+        assert!(!heads.is_empty(), "server saw no request");
+        for (line, headers) in &heads {
+            assert_eq!(
+                headers
+                    .iter()
+                    .find(|(k, _)| k == "referer")
+                    .map(|(_, v)| v.clone()),
+                Some("https://page.example/watch".to_string()),
+                "on {line}"
+            );
+        }
+    }
+
     #[test]
     fn resume_state_roundtrip_and_resume_download() {
         let data: Vec<u8> = (0..2_000_000u32).map(|i| (i % 239) as u8).collect();
@@ -2171,6 +2405,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, (a, b))| (*a, *b, if i == 0 { b - a + 1 } else { 0 }))
                 .collect(),
+            validator: None,
         };
         state.save(&state_path_for(&dest)).unwrap();
         let loaded = ResumeState::load(&state_path_for(&dest)).unwrap();
@@ -2401,6 +2636,7 @@ mod tests2 {
             url: "http://h/f".into(),
             total: 10,
             segments: vec![(0, 9, 10)],
+            validator: None,
         };
         assert!(complete.is_complete());
         assert_eq!(complete.downloaded(), 10);
@@ -3853,7 +4089,8 @@ mod tests_cov {
         assert!(!ResumeState {
             url: "u".into(),
             total: 0,
-            segments: vec![]
+            segments: vec![],
+            validator: None,
         }
         .is_complete());
         // Save into a nonexistent directory errors honestly.

@@ -4,19 +4,28 @@ Clean-room, IDM-feel native download manager for Windows.
 Developed by Jubayer Hossain. Own code, own icon, own words — no IDM/MDM
 code or assets (MDM is GPL-3.0 reference for method/ideas only, never copied).
 
-## Status: Phase 1 v0.1.0
+## Status: v0.6.10 (Stage B + Sites Logins)
 
-- Rust workspace: `jdm-core` (types/categories/queue/scheduler logic),
-  `jdm-engine` (HTTP probe, Range-proven segmented parallel download,
-  sparse/direct offset write, resume state, speed meter),
-  `jdm-store` (SQLite via rusqlite bundled), `jdm-ui` (native Win32
-  window: menu, toolbar, category list, download table, status bar),
-  `jdm-app` (JDM.exe, GUI subsystem, no console).
-- Honest limits v0.1: plain `http://` only (https/rustls, HTTP/2, HTTP/3
-  are later phases); Win32 controls/GDI rendering (Direct2D later);
-  Scheduler/Grabber/Options dialogs are placeholders with honest messages;
-  no browser extension / WinDivert yet.
-- Tests: local Range-server integration tests; Windows CI runs tests,
-  clippy, release build, coverage report, and screenshot visual regression.
+- 9-crate Rust workspace: `jdm-core`, `jdm-engine` (HTTP/1.1+HTTP/2 over
+  rustls, HLS/DASH, PAC proxy, segmented resume), `jdm-store` (SQLite),
+  `jdm-ui` (raw Win32 + GDI/Direct2D, dark themes), `jdm-app` (JDM.exe),
+  `jdm-msghost` (Chrome/Edge/Firefox native host), `jdm-license`,
+  `jdm-update`, `jdm-netmon` (WinDivert, unwired — see the audit).
+- Browser extension (`extension/chrome-edge`, `firefox`) captures
+  downloads through the native host spool; the app consumes the spool
+  (v0.6.8; the v0.6.9 hotfix repairs the silent-exit single-instance
+  bug and makes the Download status dialog light-consistent).
+- 188 unit tests pass on Linux; clippy `-D warnings` clean (Linux +
+  `x86_64-pc-windows-gnu`); release cross-build verified.
+- Not verified on real Windows yet: rendering, installer, driver, the
+  extension in a real browser. Evidence-first reports live in
+  `docs/audit/` (Stage A audit, 82 findings; fixes tracked in
+  `31_FIX_CHANGELOG.md`).
 
-See `AGENTS.md` (rulebook), `ROADMAP.md`, `docs/clean-room-engine-spec.md`.
+## Build (from a Linux sandbox, cross-compiled)
+
+```
+cargo zigbuild --release --target x86_64-pc-windows-gnu -p jdm-app -p jdm-msghost
+```
+
+See `AGENTS.md` (rulebook), `ROADMAP.md`, `docs/`, `installer/`.

@@ -198,15 +198,42 @@ pub fn parse_hls(text: &str, base_url: &str) -> Result<HlsPlaylist> {
             if method == "NONE" {
                 current_key = None;
             } else {
-                let key = HlsKey {
-                    method,
-                    uri: attr(&attrs, "URI").map(|u| resolve_url(&base, u)),
-                    iv: attr(&attrs, "IV").map(|s| s.to_string()),
+                // SEC-13: never fetch a key over plain http when the
+                // playlist came from https — the key would leak to
+                // whatever network sits in between.
+                // SEC-13: never fetch a key over plain http when the
+                // playlist came from https — the key would leak to
+                // whatever network sits in between. Refuse the playlist
+                // (before any file is created) instead of silently
+                // downloading it without encryption. A missing URI
+                // keeps the old path: the key stays unusable and the
+                // download fails later, as before.
+                let key = match attr(&attrs, "URI") {
+                    None => Some(HlsKey {
+                        method,
+                        uri: None,
+                        iv: attr(&attrs, "IV").map(|s| s.to_string()),
+                    }),
+                    Some(u) => {
+                        let uri = resolve_url(&base, u);
+                        if base.scheme == "https" && uri.starts_with("http://") {
+                            return Err(EngineError::Protocol(
+                                "HLS AES-128 key URI downgrades https to http".into(),
+                            ));
+                        }
+                        Some(HlsKey {
+                            method,
+                            uri: Some(uri),
+                            iv: attr(&attrs, "IV").map(|s| s.to_string()),
+                        })
+                    }
                 };
-                if pl.key.is_none() {
-                    pl.key = Some(key.clone());
+                if let Some(key) = key {
+                    if pl.key.is_none() {
+                        pl.key = Some(key.clone());
+                    }
+                    current_key = Some(key);
                 }
-                current_key = Some(key);
             }
         } else if let Some(rest) = line.strip_prefix("#EXT-X-BYTERANGE:") {
             pending_range = parse_byte_range(rest, prev_range_end);

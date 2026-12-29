@@ -147,6 +147,9 @@ impl FilterSpec {
 /// u32 of bitfields: Layer:8 Event:8 Sniffed:1 Outbound:1 Loopback:1
 /// Impostor:1 IPv6:1 ...). Layout must be re-verified on real Windows.
 #[derive(Clone, Copy)]
+// BUG-NET-01: WINDIVERT_ADDRESS starts with an INT64 field, so the
+// buffer must be 8-byte aligned like the native struct on x64.
+#[repr(C, align(8))]
 pub struct Address(pub [u8; 64]);
 
 impl Default for Address {

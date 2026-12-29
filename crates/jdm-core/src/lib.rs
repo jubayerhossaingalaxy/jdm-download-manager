@@ -124,6 +124,9 @@ pub struct DownloadItem {
     pub connections: u32,
     pub resumable: bool,
     pub description: String,
+    /// Page that offered the download (browser capture), if known.
+    /// Sent as the Referer header; never persisted to logs.
+    pub referer: Option<String>,
     pub last_try_unix: i64,
 }
 
@@ -147,6 +150,7 @@ impl DownloadItem {
             connections: DEFAULT_CONNECTIONS,
             resumable: false,
             description: String::new(),
+            referer: None,
             last_try_unix: 0,
         }
     }
@@ -250,14 +254,27 @@ pub fn file_name_from_url(url: &str) -> String {
     sanitize_file_name(&percent_decode(last))
 }
 
+fn hex_val(b: u8) -> u8 {
+    match b {
+        b'0'..=b'9' => b - b'0',
+        b'a'..=b'f' => b - b'a' + 10,
+        _ => b - b'A' + 10,
+    }
+}
+
 fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
+        // BUG-CORE-01 (reproduced): the old code sliced the STRING at
+        // i+1..i+3, which panics when a '%' is followed by a multi-byte
+        // character (not a char boundary) — with panic = "abort" the
+        // whole app died. Decode from raw bytes instead.
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
+            let hex = [bytes[i + 1], bytes[i + 2]];
+            if hex.iter().all(|b| b.is_ascii_hexdigit()) {
+                out.push((hex_val(hex[0]) << 4) | hex_val(hex[1]));
                 i += 3;
                 continue;
             }
@@ -270,6 +287,35 @@ fn percent_decode(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn device_names_with_superscript_digits_are_blocked() {
+        // SEC-09: these used to pass sanitising and would collide with
+        // the console device on Windows.
+        // Reserved names are defused with a leading underscore (the
+        // existing convention): the folded stem must match the device
+        // list, so "COM\u{00B9}.txt" can no longer reach the console
+        // device on Windows.
+        for name in ["COM\u{00B9}.txt", "COM\u{00B2}.txt", "NUL.txt", "CON.txt"] {
+            let safe = sanitize_file_name(name);
+            assert_ne!(safe, name, "{name}");
+            assert!(safe.starts_with('_'), "{name} -> {safe}");
+        }
+        assert_eq!(sanitize_file_name("report.txt"), "report.txt");
+    }
+
+    #[test]
+    fn percent_decode_never_panics_and_decodes_utf8() {
+        // BUG-CORE-01 inputs (would panic before the fix).
+        assert_eq!(percent_decode("%\u{0995}"), "%\u{0995}");
+        assert_eq!(percent_decode("%"), "%");
+        assert_eq!(percent_decode("%z"), "%z");
+        assert_eq!(percent_decode("%zz"), "%zz");
+        assert_eq!(percent_decode("%E0%A6%95"), "\u{0995}");
+        assert_eq!(percent_decode("a%20b"), "a b");
+        // Malformed escape keeps the raw bytes.
+        assert_eq!(percent_decode("100%"), "100%");
+    }
+
     use super::*;
     #[test]
     fn category_by_extension() {
@@ -434,6 +480,27 @@ impl Schedule {
     }
 }
 
+/// R7/R1: format a Unix timestamp as `YYYY-MM-DD HH:MM` (local-free:
+/// UTC-based, no runtime dependency). Inverse of no other function;
+/// used by "Last Try" in the downloads table and registration expiry.
+pub fn format_unix_dt(unix: i64) -> String {
+    // Howard Hinnant's civil_from_days algorithm (public domain).
+    let days = unix.div_euclid(86_400);
+    let secs = unix.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    let (hh, mm) = (secs / 3600, (secs % 3600) / 60);
+    format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}")
+}
+
 /// Make a Windows-safe file name (own rules): strip <>:"/\|?* and controls,
 /// trim trailing dots/spaces, avoid reserved device names.
 pub fn sanitize_file_name(name: &str) -> String {
@@ -454,7 +521,25 @@ pub fn sanitize_file_name(name: &str) -> String {
     if out.is_empty() {
         return "download.bin".into();
     }
-    let stem = out.split('.').next().unwrap_or("").to_ascii_uppercase();
+    // SEC-09 (reproduced): device names hide behind superscript digits
+    // ("COM¹.txt"); fold them to ASCII before the reserved check so
+    // "COM¹" is treated like "COM1".
+    let stem: String = out
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .chars()
+        .map(|c| match c {
+            '\u{00B9}' => '1',
+            '\u{00B2}' => '2',
+            '\u{00B3}' => '3',
+            '\u{2070}' | '\u{2074}'..='\u{2079}' => {
+                char::from_digit(c.to_digit(10).unwrap_or(0), 10).unwrap_or(c)
+            }
+            other => other,
+        })
+        .collect();
+    let stem = stem.to_ascii_uppercase();
     if matches!(
         stem.as_str(),
         "CON"
@@ -651,5 +736,21 @@ mod tests_cov {
             max_parallel: 0,
         };
         assert_eq!(q.slots_free(0), 0);
+    }
+}
+
+#[cfg(test)]
+mod date_tests {
+    use super::format_unix_dt;
+
+    #[test]
+    fn epoch_and_known_dates() {
+        assert_eq!(format_unix_dt(0), "1970-01-01 00:00");
+        // 2026-01-01 00:00:00 UTC = 1767225600.
+        assert_eq!(format_unix_dt(1_767_225_600), "2026-01-01 00:00");
+        // Leap year day: 2024-02-29 12:34 UTC = 1709210040.
+        assert_eq!(format_unix_dt(1_709_210_040), "2024-02-29 12:34");
+        // Before 1970 must not panic.
+        assert_eq!(format_unix_dt(-1), "1969-12-31 23:59");
     }
 }

@@ -94,8 +94,77 @@ Read this file first, then `docs/clean-room-engine-spec.md` and
 
 ## Current state (update when it changes)
 
+- Phase 7 v0.6.9 hotfix (2026-12-30, owner: "app open hoina"): fixed the
+  silent-exit single-instance bug (stale last-error before CreateMutexW;
+  already-running is trusted only when FindWindowW finds the window) and
+  made the Download status dialog light-consistent in every theme
+  (owner-drawn light buttons, local CTLCOLOR/ERASEBKGND, light D2D
+  surface); same wrong LVM_SETITEMSTATE constant fixed in dialogs.rs.
+  26-screen layout report via scripts/render_screens.py (real JDM icon,
+  client-true sizes; simulations, not runtime screenshots). Version 0.6.9
+  everywhere.
+
+## Current state (update when it changes)
+
+- Phase 7 v0.6.8 Stage B (2026-12-29, owner approval: "full implement kor
+  sob screen bana"): ~40 audit findings fixed in code after the Stage A
+  audit (82 findings, docs/audit/). Headlines: R0 browser capture now
+  delivers (spool consumer + referer end-to-end + store v1 migration),
+  table refresh is a diff that keeps selection (lParam ids; the wrong
+  0x1100 LVM_SETITEMSTATE constant fixed), startup error box + single
+  instance, system DPI awareness, min window size + auto column fold +
+  TaskbarCreated tray re-add, accelerator table (Ctrl+N/Ctrl+F/F3/Del) +
+  Esc/Enter for modeless dialogs + toolbar-by-selection + modal guard,
+  complete-dialog gating/replace/safe truncation, Redownload confirm,
+  registration via jdm_license::verify_serial (build-time
+  JDM_LICENSE_SECRET, never committed), Start queue honours
+  max_parallel with a feeder, grabber Stop button, one scheduler timing
+  model, engine hardening (CR/LF rejection, 64 KiB head cap, ETag/If-Range
+  validator restart, segment-table validation, UA option, HLS key
+  downgrade refusal, percent_decode panic fix, 1 Hz state writes),
+  version 0.6.8 everywhere + README refresh + installer UTF-8/HKCU
+  fixes + help menu names. Evidence: docs/audit/31_FIX_CHANGELOG.md;
+  203 unit tests, clippy clean (Linux + x86_64-pc-windows-gnu), release
+  cross-build. NOT verified on real Windows yet; D1 (update mechanism),
+  D2 (WinDivert), D3 (Bangla UI), D4 (dark dialogs) still open; no
+  icon/version resource embedded; tooltips not implemented.
+
 - Clean-room study study-01–41 is done; audit and spec in `docs/`.
-- v0.6.9 restored in-repo UI/app from v0.6.7 (owner: keep light and dark, delete rest); only Dark Classic + Light Classic themes remain, accent variants deleted, old ui.theme values migrate by brightness, View > Theme + Dark Mode toggle. v0.6.8 owner-supplied UI binary: archive JDM-portable-v0.6.6.zip contained no source (JDM.exe/jdm-msghost.exe/jdm.ico/README only); binary vendored at vendor/owner-ui-v0.6.6 with SHA-256 provenance, previous crates/jdm-ui + crates/jdm-app deleted per owner instruction, v0.6.7 Configuration dialog superseded/not carried unless in supplied binary. Portable v0.6.8 packages supplied UI as-is. Earlier v0.6.7 Configuration dialog rebuilt to owner screenshot (two-row 9 tabs, General Browser/System Integration checklist/Add browser/Keys/Edit/Edit, OK+Help, dark/light palettes, persisted capture/custom-browser/context-menu/panel settings; 181 tests, portable v0.6.7). v0.6.6 install-layout package: scripts/package-install-layout.py stages dist/install-layout/JDM matching docs/JDM-FULL-TREE-COLOR.txt 186/190 files (missing only Uninstall.exe=Inno-created, WinDivert.cat/.inf/ARM64.sys not in official WinDivert 2.2.2-A), component DLLs from crates/jdm-components, portable zip 19MB. Phase 6 v0.6.1 built (owner screenshot fixes: distinct Stop Queue ID/label, custom dark menu strip + custom-drawn table header, dim custom grid + 20px rows, own category tree icons, wider Status column; light mode kept). v0.6.0 built (main UI rebuilt to owner dark+light reference: dark default, menu Tasks/File/Downloads/View/Help/Registration, 11 owner-drawn icon+label toolbar buttons, nested Categories tree, measured columns, Tip of the Day; 180 tests). Phase 5 v0.5.1 built (owner screenshot fixes: complete=100%/size from downloaded, segment grid, filename sanitize/.bin, first-run HKCU native-host registration Chrome/Edge/Firefox with stable extension ID, popup wrap; 180 tests, portable v0.5.1). Earlier v0.5.0 built locally 2026-12-29: PAC proxy evaluator
+- Phase 6 v0.6.7 (2026-12-29, owner: "video ja ja ache sob same to
+  same bana"): everything in the two reference recordings rebuilt from
+  frame measurements — Download File Info / Duplicate / Tip of the
+  Day / Download complete / Download status (tabs, info box, segment
+  bar, connections list) dialogs in `win/flow.rs` + `dialogs.rs`,
+  two-row Configuration dialog (9 light pages, OK + Help), IDM-shaped
+  menus (Tasks/File/Downloads/View/Help/Registration incl. Arrange
+  files sorting, Speed Limiter radios, drop target, Find Ctrl+F/F3,
+  table right-click menu), Registration/About/Scheduler/Quick Update
+  in the reference layout, file-type icons in the list, new settings
+  show_complete_dialog + duplicate_action (wired), Tab/Enter/Esc
+  navigation for modeless dialogs. Light dialogs use the system UI
+  font and our own words only. Verified on Linux only: fmt, clippy
+  -D warnings (Linux + x86_64-pc-windows-gnu), tests, release
+  cross-build; details in `docs/jdm-ui-measurements-v0.6.6.md`
+  (v0.6.7 section). Not built: installer; not verified: Windows
+  rendering of the dialogs.
+- Phase 6 v0.6.6 (2026-12-29, owner: "100% like IDM" with dark+light
+  references): main window re-measured pixel-exact
+  (`docs/jdm-ui-measurements-v0.6.6.md`) — Segoe UI 9 system menu
+  font, 22px menu strip with system edge + access-key underline, 70px
+  toolbar (66/82px buttons, 36px own thin-outline icons, ellipsised
+  labels), 143px Categories pane with #DCDCDC frame and 17px tree rows,
+  measured columns 152/20/75/65/75/95/65/200, header separators
+  #636363, first grid line 17px below the header, body margins in the
+  toolbar colour, own title-bar/tray icon, "Dark Classic" (#202020 /
+  #393939 / #555555) now the default theme and "Light Classic" mapped
+  correctly (menu labels and palettes come from THEME_NAMES). Own
+  icons via scripts/draw-icons.py → render-icons.py (one 36px set,
+  greyed at runtime). Verified on Linux only: 180 tests, clippy
+  -D warnings clean for x86_64-pc-windows-gnu (win.rs now linted) and
+  Linux, fmt clean, cargo-zigbuild release JDM.exe; layout simulation
+  matches every toolbar icon x-extent within 3px. Owner Windows
+  screenshot still pending — nothing pixel-level is claimed verified.
+- Phase 6 v0.6.1 built (owner screenshot fixes: distinct Stop Queue ID/label, custom dark menu strip + custom-drawn table header, dim custom grid + 20px rows, own category tree icons, wider Status column; light mode kept). v0.6.0 built (main UI rebuilt to owner dark+light reference: dark default, menu Tasks/File/Downloads/View/Help/Registration, 11 owner-drawn icon+label toolbar buttons, nested Categories tree, measured columns, Tip of the Day; 180 tests). Phase 5 v0.5.1 built (owner screenshot fixes: complete=100%/size from downloaded, segment grid, filename sanitize/.bin, first-run HKCU native-host registration Chrome/Edge/Firefox with stable extension ID, popup wrap; 180 tests, portable v0.5.1). Earlier v0.5.0 built locally 2026-12-29: PAC proxy evaluator
   (FindProxyForURL subset, AutoConfigURL + env PAC_URL, fetch/cache),
   media coverage tests + xml_attrs whitespace-around-= fix, resources
   Languages (en/bn/template, 140 keys) + HTML help (4) + Toolbar BMP/SVG
@@ -174,3 +243,19 @@ CODE APPROVAL → REAL WINDOWS RUNTIME → RUNTIME APPROVAL → NEXT UNIT
 A unit is not done until its stage evidence exists; runtime approval needs
 real Windows evidence (CI windows runner and/or owner's Windows test),
 never a Linux-only claim.
+
+- v0.6.10 integration (2026-12-29, owner: "use it"): owner-supplied
+  JDM-source-v0.6.10.zip + audit docs adopted as base (Stage B audit
+  fixes, Sites Logins page, spool capture). Owner rules re-applied on
+  top: only Dark Classic + Light Classic themes (accent variants
+  deleted again, old values migrate by brightness), owner SVG toolbar
+  icons (dark/light 38px sets), install-layout package via
+  scripts/package-install-layout.py (185/190 files, extra 0; missing
+  Uninstall.exe Inno-created, WinDivert.cat/.inf/ARM64.sys not in
+  official 2.2.2-A, jdmtypeinfo.tlb needs widl). Extension toolbar
+  icon opens NO popup: click toggles capture with a cross badge,
+  persisted (Chrome/Edge/Firefox). Owner reference screenshots in
+  docs/reference-images/ (gitignored, evidence only). 207 Rust tests
+  + 7 extension Node tests pass, clippy Linux clean; Windows clippy
+  blocked by missing mingw (zigbuild release compile clean). Real
+  Windows runtime unverified.

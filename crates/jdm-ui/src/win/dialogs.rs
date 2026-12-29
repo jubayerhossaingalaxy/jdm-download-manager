@@ -12,7 +12,8 @@ use std::sync::Mutex;
 use jdm_core::{format_eta, format_size, format_speed};
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::COLORREF;
+use windows::Win32::Foundation::{BOOL, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F, D2D_SIZE_U};
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, D2D1_FACTORY_TYPE_SINGLE_THREADED,
@@ -20,22 +21,29 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_RENDER_TARGET_TYPE_DEFAULT,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect,
-    GetStockObject, InvalidateRect, LineTo, MoveToEx, Rectangle, SelectObject, SetBkMode,
-    SetTextColor, DT_LEFT, DT_SINGLELINE, DT_VCENTER, NULL_BRUSH, PAINTSTRUCT, PS_SOLID,
-    TRANSPARENT,
+    BeginPaint, ClientToScreen, CreateFontIndirectW, CreatePen, CreateSolidBrush, DeleteObject,
+    DrawTextW, EndPaint, FillRect, FrameRect, GetObjectW, GetStockObject, GetSysColorBrush,
+    InvalidateRect, LineTo, MoveToEx, SelectObject, SetBkMode, SetTextColor, COLOR_BTNFACE,
+    DEFAULT_CHARSET, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FW_BOLD, HBRUSH, HFONT,
+    LOGFONTW, PAINTSTRUCT, PS_SOLID, TRANSPARENT, WHITE_BRUSH,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::{SetWindowTheme, BST_CHECKED, DRAWITEMSTRUCT, ODS_SELECTED};
+use windows::Win32::UI::Controls::{
+    BST_CHECKED, LVCF_TEXT, LVCF_WIDTH, LVCOLUMNW, LVIF_TEXT, LVITEMW, LVM_DELETEALLITEMS,
+    LVM_GETNEXTITEM, LVM_INSERTCOLUMNW, LVM_INSERTITEMW, LVM_SETEXTENDEDLISTVIEWSTYLE,
+    LVM_SETITEMSTATE, LVM_SETITEMTEXTW, LVNI_SELECTED, LVS_EX_FULLROWSELECT, LVS_NOCOLUMNHEADER,
+    LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL, NMHDR, TCIF_TEXT, TCITEMW, TCM_GETCURSEL,
+    TCM_GETITEMCOUNT, TCM_INSERTITEMW, TCM_SETCURSEL, TCN_SELCHANGE, TCS_MULTILINE,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::{
-    add_download_url, apply_dark_titlebar, apply_theme, create_child, create_window_ex, ctl_color,
-    download_snapshot, message, palette, register_dialog_class, register_native_host,
-    resume_download, save_scheduler, save_ui_settings, scheduler_settings, send_msg, set_font,
-    settings, state, stop_download, wide, MAIN_HWND,
+    add_download_url, apply_theme, create_child, create_window_ex, ctl_color, download_snapshot,
+    message, message_error, register_dialog_class, resume_download, save_scheduler,
+    save_ui_settings, scheduler_settings, send_msg, set_font, settings, state, stop_download,
+    update_settings, wide, HOMEPAGE_URL, MAIN_HWND,
 };
 use crate::catalog::GenericDialogSpec;
 use crate::grabber::{extract_links, filter_links, looks_like_page, GrabberConfig};
@@ -45,38 +53,30 @@ use crate::settings::{
 };
 
 // Control IDs (main window uses 101-303).
-const ID_OPT_OK: usize = 1001;
-const ID_OPT_OPEN_SCHEDULER: usize = 1004;
-const ID_OPT_RESET: usize = 1005;
 // Options fields start at 1100 (see build_options_pages).
-const ID_SCHED_SAVE: usize = 2001;
-const ID_SCHED_CANCEL: usize = 2002;
-const ID_SCHED_ENABLED: usize = 2010;
-const ID_SCHED_START: usize = 2011;
-const ID_SCHED_STOP: usize = 2012;
-const ID_SCHED_NO_STOP: usize = 2013;
-const ID_SCHED_PARALLEL: usize = 2014;
-const ID_SCHED_SHUTDOWN: usize = 2015;
-const ID_SCHED_DAY0: usize = 2020; // +0..6 Sunday..Saturday
-const ID_REG_REGISTER: usize = 3001;
-const ID_REG_CLOSE: usize = 3002;
-const ID_REG_FIRST: usize = 3010;
-const ID_REG_LAST: usize = 3011;
-const ID_REG_EMAIL: usize = 3012;
-const ID_REG_SERIAL: usize = 3013;
-const ID_REG_STATUS: usize = 3014;
-const ID_ABOUT_OK: usize = 4001;
-const ID_ABOUT_REG: usize = 4002;
 const ID_PROG_BAR: usize = 5001;
 const ID_PROG_PAUSE: usize = 5002;
 const ID_PROG_CANCEL: usize = 5003;
-const ID_PROG_FOLDER: usize = 5004;
 const ID_PROG_HIDE: usize = 5005;
-const ID_PROG_NAME: usize = 5010;
-const ID_PROG_LINE1: usize = 5011;
-const ID_PROG_LINE2: usize = 5012;
-const ID_PROG_LINE3: usize = 5013;
-const ID_PROG_GRID: usize = 5014;
+/// IDM-style "Download status" controls.
+const ID_PROG_INFO: usize = 5010;
+const ID_PROG_SEG: usize = 5011;
+const ID_PROG_LIST: usize = 5012;
+const ID_PROG_TAB: usize = 5013;
+const ID_PROG_CAPTION: usize = 5014;
+const ID_PROG_LIMIT_CHK: usize = 5015;
+const ID_PROG_LIMIT_EDIT: usize = 5016;
+const ID_PROG_OPEN_CHK: usize = 5017;
+const ID_PROG_FOLDER_CHK: usize = 5018;
+static PROG_DETAILS: AtomicBool = AtomicBool::new(true);
+static PROG_TAB: AtomicUsize = AtomicUsize::new(0);
+/// Progress bar colours measured from the reference: light track, green fill.
+const PROG_TRACK: u32 = 0xE6E6E6;
+const PROG_FILL: u32 = 0x06B025;
+/// Segment bar colours: white cells with a grey edge and blue fill.
+const SEG_TRACK: u32 = 0xFFFFFF;
+const SEG_EDGE: u32 = 0xA0A0A0;
+const SEG_FILL: u32 = 0x1156BE;
 const PROG_TIMER: usize = 7;
 
 static OPTIONS_HWND: AtomicUsize = AtomicUsize::new(0);
@@ -254,6 +254,9 @@ unsafe fn dialog_tail(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> Option<LRESULT> {
+    if msg == WM_DRAWITEM {
+        return Some(super::flow::draw_button(lparam));
+    }
     match msg {
         WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORBTN | WM_CTLCOLORLISTBOX => {
             Some(ctl_color(msg, wparam, lparam))
@@ -272,34 +275,48 @@ unsafe fn dialog_tail(
 }
 
 // ---------------------------------------------------------------------
-// Configuration dialog (owner reference 2026-12-29: two-row tabs,
-// General = Browser/System Integration). Own wording/assets; layout
-// measured from ~/workspace/user/media_library/image/image-9bbc6f2f.png
-// (467x562 screenshot): 4 tabs over 5, heading right, Restart row,
-// startup/clipboard checks, capture-browser checklist with scroll,
-// Add browser, Keys/Edit/Edit rows, OK + Help only.
+// Configuration dialog: two-row tab strip like the reference. The
+// reference keeps this dialog light in every theme, so it does too.
 // ---------------------------------------------------------------------
 
-const OPT_TABS: [&str; 9] = [
-    "Proxy / Socks",
-    "Sites Logins",
-    "Dial Up / VPN",
-    "Sounds",
+const OPT_TABS: [&str; 10] = [
     "General",
     "File types",
     "Save to",
     "Downloads",
     "Connection",
+    "Proxy / Socks",
+    "Sites Logins",
+    "Sounds",
+    "Appearance",
+    "Advanced",
 ];
-const OPT_TAB_GENERAL: usize = 4;
-const ID_OPT_TAB0: usize = 1300; // +0..8, two-row push-like tab strip
-const ID_OPT_RESTART: usize = 1006;
-const ID_OPT_ADD_BROWSER: usize = 1007;
-const ID_OPT_KEYS: usize = 1008;
-const ID_OPT_MENU_EDIT: usize = 1009;
-const ID_OPT_PANEL_EDIT: usize = 1010;
-const ID_OPT_HELP: usize = 1011;
-const ID_OPT_CLEAR_LOGINS: usize = 1012;
+/// Right-aligned page titles under the tab strip (bold; General regular).
+const OPT_TITLES: [&str; 10] = [
+    "Browser/System Integration",
+    "Downloaded file types",
+    "Save to",
+    "Default download settings",
+    "Connections and Limits",
+    "Proxy / socks configuration",
+    "Sites and logins",
+    "Sound settings",
+    "Appearance",
+    "Advanced settings",
+];
+const OPT_PAGE_W: i32 = 381;
+const OPT_PAGE_H: i32 = 422;
+static OPT_TITLE_FONT: AtomicUsize = AtomicUsize::new(0);
+
+const ID_OPT_TAB: usize = 1000;
+const ID_OPT_OK: usize = 1001;
+const ID_OPT_HELP: usize = 1002;
+const ID_OPT_RESET: usize = 1003;
+const ID_OPT_BROWSE_FOLDER: usize = 1004;
+const ID_OPT_DEFAULT_TYPES: usize = 1005;
+const ID_OPT_DEFAULT_EXCLUDED: usize = 1006;
+const ID_OPT_CAT_BROWSE0: usize = 1010; // +0..5
+
 // Field IDs, grouped by page.
 const F_START_WIN: usize = 1100;
 const F_MIN_TRAY: usize = 1101;
@@ -308,6 +325,9 @@ const F_CONFIRM_DEL: usize = 1103;
 const F_SOUNDS: usize = 1104;
 const F_CLIPBOARD: usize = 1105;
 const F_LANGUAGE: usize = 1106;
+const F_SHOW_TIPS: usize = 1107;
+const F_SHOW_COMPLETE: usize = 1108;
+const F_DUP_ACTION: usize = 1109;
 const F_CONNECTIONS: usize = 1110;
 const F_SPEED_LIMIT: usize = 1111;
 const F_RETRY: usize = 1112;
@@ -316,113 +336,196 @@ const F_FOLDER: usize = 1114;
 const F_FILE_TYPES: usize = 1115;
 const F_EXCLUDED: usize = 1116;
 const F_USER_AGENT: usize = 1120;
-const F_CONN_TYPE: usize = 1121;
+const F_CAP_CHROME: usize = 1130;
+const F_CAP_EDGE: usize = 1131;
+const F_CAP_FIREFOX: usize = 1132;
 const F_CAT_FOLDER0: usize = 1140; // +0..5
-const F_SCHED_ENABLED: usize = 1150;
-const F_PROXY_MODE: usize = 1160;
-const F_PROXY_HOST: usize = 1161;
-const F_PROXY_PORT: usize = 1162;
+const F_PROXY_NONE: usize = 1160;
+const F_PROXY_SYSTEM: usize = 1161;
+const F_PROXY_MANUAL: usize = 1162;
+const F_PROXY_HOST: usize = 1163;
+const F_PROXY_PORT: usize = 1164;
 const F_TOAST_COMPLETE: usize = 1170;
 const F_TOAST_ERROR: usize = 1171;
-const F_DARK: usize = 1180;
+const F_SOUND_COMPLETE: usize = 1172;
+const F_SOUND_ERROR: usize = 1173;
+const F_THEME: usize = 1180;
+// R15: Sites Logins page (real feature: per-host credentials that the
+// download engine uses when the site asks for authentication).
+const F_SITE_HOST: usize = 1191;
+const F_SITE_USER: usize = 1192;
+const F_SITE_PASS: usize = 1193;
+const F_SITE_LIST: usize = 1194;
+const ID_OPT_SITE_ADD: usize = 1007;
+const ID_OPT_SITE_DEL: usize = 1008;
+/// The page edits a working copy; OK persists it to the store.
+static OPT_SITE_LOGINS: std::sync::Mutex<Vec<crate::dialog_logic::SiteLogin>> =
+    std::sync::Mutex::new(Vec::new());
 const F_UPDATES: usize = 1190;
-const F_VIDEO_CAPTURE: usize = 1200;
-const F_VIDEO_MIN: usize = 1201;
-const F_VIDEO_FORMATS: usize = 1202;
-const F_SOUND_COMPLETE: usize = 1210;
-const F_SOUND_ERROR: usize = 1211;
-const F_TIMED_ENABLED: usize = 1220;
-const F_TIMED_START: usize = 1221;
-const F_TIMED_STOP: usize = 1222;
-const F_TIMED_KBPS: usize = 1223;
-const F_TIPS: usize = 1230;
-const F_BROWSER_LIST: usize = 1240;
-const F_ADV_STATUS: usize = 1241;
-const F_SITE_LOGINS: usize = 1242;
-
-const BROWSER_NAMES: [&str; 7] = [
-    "Apple Safari",
-    "Google Chrome",
-    "Internet Explorer",
-    "Microsoft Edge",
-    "Microsoft Edge Legacy",
-    "Mozilla Firefox",
-    "Opera",
-];
-/// Checklist state (names + checked), rebuilt each time the dialog
-/// opens; custom browsers from settings are appended checked.
-static OPT_BROWSERS: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
-/// Keys/Edit/Edit sub-dialog choices, applied on OK.
-#[derive(Clone)]
-struct OptPending {
-    hotkey_add: String,
-    hotkey_delete: bool,
-    context_menu: bool,
-    download_panel: bool,
-}
-static OPT_PENDING: Mutex<Option<OptPending>> = Mutex::new(None);
 
 pub unsafe fn show_options() {
     register_dialog_class(w!("JDMOptionsDialog"), Some(options_proc));
     register_dialog_class(w!("JDMOptionsPage"), Some(page_proc));
-    register_dialog_class(w!("JDMIntegrationIcon"), Some(integration_icon_proc));
     show_single(
         &OPTIONS_HWND,
         w!("JDMOptionsDialog"),
         w!("Jubayer Download Manager Configuration"),
-        500,
-        625,
+        430,
+        531,
         build_options,
     );
 }
 
-unsafe fn paint_bg(hwnd: HWND, hdc: windows::Win32::Graphics::Gdi::HDC) {
-    let mut rc = RECT::default();
-    let _ = GetClientRect(hwnd, &mut rc);
-    let brush = CreateSolidBrush(COLORREF(Palette::colorref(palette().bg)));
-    FillRect(hdc, &rc, brush);
-    let _ = DeleteObject(brush);
+/// Keyboard navigation (Tab / Enter / Esc) for the modeless dialogs.
+/// Returns true when the message was consumed.
+pub(crate) unsafe fn dialog_message(msg: &MSG) -> bool {
+    // R5 (BUG-UI-08): Esc closes the active modeless dialog; Enter
+    // presses its default button (OK / Save / Go). The windows are not
+    // real dialog templates, so IsDialogMessageW alone never did this.
+    if msg.message == WM_KEYDOWN {
+        let key = msg.wParam.0 as u32;
+        let defaults: [(&AtomicUsize, usize); 6] = [
+            (&OPTIONS_HWND, ID_OPT_OK),
+            (&SCHEDULER_HWND, ID_SCHED_SAVE),
+            (&REGISTRATION_HWND, ID_REG_OK),
+            (&ABOUT_HWND, ID_ABOUT_CLOSE),
+            (&PROGRESS_HWND, ID_PROG_HIDE),
+            (&QUICK_HWND, ID_QUICK_GO),
+        ];
+        for (slot, default_cmd) in defaults {
+            let hwnd = HWND(slot.load(Ordering::Relaxed) as *mut _);
+            if hwnd.is_invalid() || !IsWindow(hwnd).as_bool() {
+                continue;
+            }
+            if msg.hwnd != hwnd && !IsChild(hwnd, msg.hwnd).as_bool() {
+                continue;
+            }
+            if key == 0x1B {
+                // VK_ESCAPE
+                let _ = DestroyWindow(hwnd);
+                return true;
+            }
+            if key == 0x0D {
+                // VK_RETURN
+                SendMessageW(hwnd, WM_COMMAND, WPARAM(default_cmd), LPARAM(0));
+                return true;
+            }
+        }
+    }
+    for slot in [
+        &OPTIONS_HWND,
+        &SCHEDULER_HWND,
+        &REGISTRATION_HWND,
+        &ABOUT_HWND,
+        &PROGRESS_HWND,
+        &QUICK_HWND,
+    ] {
+        let hwnd = HWND(slot.load(Ordering::Relaxed) as *mut _);
+        if !hwnd.is_invalid() && IsWindow(hwnd).as_bool() && IsDialogMessageW(hwnd, msg).as_bool() {
+            return true;
+        }
+    }
+    false
 }
 
-/// Own-drawn integration icon: globe + download arrow (no copied art).
-unsafe extern "system" fn integration_icon_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    if msg == WM_PAINT {
-        let mut ps = PAINTSTRUCT::default();
-        let hdc = BeginPaint(hwnd, &mut ps);
-        paint_bg(hwnd, hdc);
-        let pal = palette();
-        let pen = CreatePen(PS_SOLID, 2, COLORREF(Palette::colorref(pal.accent)));
-        let brush = CreateSolidBrush(COLORREF(Palette::colorref(pal.edit_bg)));
-        let old_pen = SelectObject(hdc, pen);
-        let old_brush = SelectObject(hdc, brush);
-        let _ = Ellipse(hdc, 2, 2, 34, 34);
-        let _ = MoveToEx(hdc, 18, 2, None);
-        let _ = LineTo(hdc, 18, 34);
-        let _ = MoveToEx(hdc, 2, 18, None);
-        let _ = LineTo(hdc, 34, 18);
-        let _ = SelectObject(hdc, old_pen);
-        let _ = SelectObject(hdc, old_brush);
-        let _ = DeleteObject(pen);
-        let _ = DeleteObject(brush);
-        // Green download arrow over the globe's lower right.
-        let arrow = CreatePen(PS_SOLID, 3, COLORREF(Palette::colorref(0x2FA85C)));
-        let old = SelectObject(hdc, arrow);
-        let _ = MoveToEx(hdc, 38, 14, None);
-        let _ = LineTo(hdc, 38, 30);
-        let _ = MoveToEx(hdc, 31, 24, None);
-        let _ = LineTo(hdc, 38, 31);
-        let _ = LineTo(hdc, 45, 24);
-        let _ = SelectObject(hdc, old);
-        let _ = DeleteObject(arrow);
-        let _ = EndPaint(hwnd, &ps);
-        return LRESULT(0);
+/// Open one of JDM's own HTML help pages (next to the exe, or the
+/// workspace copy when running from a build directory).
+pub(crate) unsafe fn open_help_file(name: &str) {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("help").join(name));
+        }
     }
-    DefWindowProcW(hwnd, msg, wparam, lparam)
+    candidates.push(std::path::PathBuf::from("resources/help").join(name));
+    let path = candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| std::path::PathBuf::from(name));
+    let Some(text) = path.to_str() else { return };
+    let w = wide(text);
+    let _ = ShellExecuteW(
+        MAIN_HWND(),
+        w!("open"),
+        PCWSTR(w.as_ptr()),
+        PCWSTR::null(),
+        PCWSTR::null(),
+        SW_SHOWNORMAL,
+    );
+}
+
+/// The system UI font with a bold weight, created once.
+unsafe fn title_font() -> HFONT {
+    let raw = OPT_TITLE_FONT.load(Ordering::Relaxed);
+    if raw != 0 {
+        return HFONT(raw as *mut _);
+    }
+    let mut lf = LOGFONTW::default();
+    let got = GetObjectW(
+        super::ui_font(),
+        std::mem::size_of::<LOGFONTW>() as i32,
+        Some(&mut lf as *mut _ as *mut core::ffi::c_void),
+    );
+    if got == 0 {
+        lf = LOGFONTW {
+            lfHeight: -12,
+            lfWeight: FW_BOLD.0 as i32,
+            lfCharSet: DEFAULT_CHARSET,
+            ..Default::default()
+        };
+        let face: Vec<u16> = "Segoe UI".encode_utf16().collect();
+        for (i, c) in face.iter().enumerate() {
+            lf.lfFaceName[i] = *c;
+        }
+    } else {
+        lf.lfWeight = FW_BOLD.0 as i32;
+    }
+    let font = CreateFontIndirectW(&lf);
+    OPT_TITLE_FONT.store(font.0 as usize, Ordering::Relaxed);
+    font
+}
+
+unsafe fn paint_page(hwnd: HWND) {
+    let index = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as usize;
+    let mut ps = PAINTSTRUCT::default();
+    let hdc = BeginPaint(hwnd, &mut ps);
+    let _ = DrawIconEx(hdc, 34, 4, super::app_icon(), 32, 32, 0, None, DI_NORMAL);
+    // Title: General in the regular UI font, the rest bold; right-aligned.
+    let font = if index == 0 {
+        super::ui_font()
+    } else {
+        title_font()
+    };
+    let old = SelectObject(hdc, font);
+    let _ = SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, COLORREF(0));
+    let mut text = wide(OPT_TITLES.get(index).copied().unwrap_or(""));
+    let mut rc = RECT {
+        left: 80,
+        top: 5,
+        right: 374,
+        bottom: 27,
+    };
+    let _ = DrawTextW(
+        hdc,
+        &mut text,
+        &mut rc,
+        DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+    );
+    let _ = SelectObject(hdc, old);
+    let pen = CreatePen(PS_SOLID, 1, COLORREF(0xA0A0A0));
+    let old_pen = SelectObject(hdc, pen);
+    let mut lines = vec![32];
+    if index == 5 {
+        lines.extend([76, 112]);
+    }
+    for y in lines {
+        let _ = MoveToEx(hdc, 80, y, None);
+        let _ = LineTo(hdc, 374, y);
+    }
+    let _ = SelectObject(hdc, old_pen);
+    let _ = DeleteObject(pen);
+    let _ = EndPaint(hwnd, &ps);
 }
 
 unsafe extern "system" fn page_proc(
@@ -433,110 +536,34 @@ unsafe extern "system" fn page_proc(
 ) -> LRESULT {
     match msg {
         WM_ERASEBKGND => {
-            paint_bg(hwnd, windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _));
+            let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            let white = GetStockObject(WHITE_BRUSH);
+            let _ = FillRect(hdc, &rc, HBRUSH(white.0));
             LRESULT(1)
         }
-        WM_DRAWITEM => {
-            draw_browser_item(&*(lparam.0 as *const DRAWITEMSTRUCT));
-            LRESULT(1)
+        WM_PAINT => {
+            paint_page(hwnd);
+            LRESULT(0)
+        }
+        // Edits and lists keep their own colours; labels and check boxes
+        // sit on the white page.
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+            let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
+            let _ = SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, COLORREF(0));
+            LRESULT(GetStockObject(WHITE_BRUSH).0 as isize)
         }
         WM_COMMAND => {
-            let id = wparam.0 & 0xffff;
-            let notify = (wparam.0 >> 16) & 0xffff;
-            if id == F_BROWSER_LIST && notify == LBN_SELCHANGE as usize {
-                toggle_browser_item();
-                return LRESULT(0);
-            }
+            // Button clicks and edit notifications go to the dialog.
             if let Ok(parent) = GetParent(hwnd) {
                 return SendMessageW(parent, msg, wparam, lparam);
             }
             LRESULT(0)
         }
-        _ if matches!(
-            msg,
-            WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORBTN | WM_CTLCOLORLISTBOX
-        ) =>
-        {
-            ctl_color(msg, wparam, lparam)
-        }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
-}
-
-unsafe fn toggle_browser_item() {
-    let list = opt_ctrl(F_BROWSER_LIST);
-    let sel = send_msg(list, LB_GETCURSEL, None, None).0;
-    if sel < 0 {
-        return;
-    }
-    if let Ok(mut browsers) = OPT_BROWSERS.lock() {
-        if let Some(item) = browsers.get_mut(sel as usize) {
-            item.1 = !item.1;
-        }
-    }
-    let _ = InvalidateRect(list, None, true);
-}
-
-unsafe fn draw_browser_item(item: &DRAWITEMSTRUCT) {
-    if item.CtlID as usize != F_BROWSER_LIST || item.itemID == u32::MAX {
-        return;
-    }
-    let pal = palette();
-    let selected = item.itemState.0 & ODS_SELECTED.0 != 0;
-    let bg = if selected { pal.surface } else { pal.edit_bg };
-    let brush = CreateSolidBrush(COLORREF(Palette::colorref(bg)));
-    FillRect(item.hDC, &item.rcItem, brush);
-    let _ = DeleteObject(brush);
-    let (name, checked) = OPT_BROWSERS
-        .lock()
-        .ok()
-        .and_then(|b| b.get(item.itemID as usize).cloned())
-        .unwrap_or_default();
-    // Checkbox square + tick.
-    let box_rc = RECT {
-        left: item.rcItem.left + 6,
-        top: item.rcItem.top + 3,
-        right: item.rcItem.left + 19,
-        bottom: item.rcItem.top + 16,
-    };
-    let pen = CreatePen(PS_SOLID, 1, COLORREF(Palette::colorref(pal.muted)));
-    let old_pen = SelectObject(item.hDC, pen);
-    let hollow = GetStockObject(NULL_BRUSH);
-    let old_brush = SelectObject(item.hDC, hollow);
-    let _ = Rectangle(
-        item.hDC,
-        box_rc.left,
-        box_rc.top,
-        box_rc.right,
-        box_rc.bottom,
-    );
-    if checked {
-        let tick = CreatePen(PS_SOLID, 2, COLORREF(Palette::colorref(pal.accent)));
-        let prev = SelectObject(item.hDC, tick);
-        let _ = MoveToEx(item.hDC, box_rc.left + 2, box_rc.top + 7, None);
-        let _ = LineTo(item.hDC, box_rc.left + 5, box_rc.top + 10);
-        let _ = LineTo(item.hDC, box_rc.left + 11, box_rc.top + 2);
-        let _ = SelectObject(item.hDC, prev);
-        let _ = DeleteObject(tick);
-    }
-    let _ = SelectObject(item.hDC, old_pen);
-    let _ = SelectObject(item.hDC, old_brush);
-    let _ = DeleteObject(pen);
-    SetBkMode(item.hDC, TRANSPARENT);
-    SetTextColor(item.hDC, COLORREF(Palette::colorref(pal.text)));
-    let mut text = wide(&name);
-    let mut rc = RECT {
-        left: item.rcItem.left + 26,
-        top: item.rcItem.top + 2,
-        right: item.rcItem.right - 4,
-        bottom: item.rcItem.bottom,
-    };
-    let _ = DrawTextW(
-        item.hDC,
-        &mut text,
-        &mut rc,
-        DT_LEFT | DT_SINGLELINE | DT_VCENTER,
-    );
 }
 
 unsafe fn opt_register(id: usize, hwnd: HWND) {
@@ -554,49 +581,137 @@ unsafe fn opt_ctrl(id: usize) -> HWND {
         .unwrap_or_default()
 }
 
-unsafe fn build_options(hwnd: HWND) {
-    apply_dark_titlebar(hwnd);
-    let s = settings();
-    if let Ok(mut pending) = OPT_PENDING.lock() {
-        *pending = Some(OptPending {
-            hotkey_add: s.hotkey_add.clone(),
-            hotkey_delete: s.hotkey_delete,
-            context_menu: s.browser_context_menu,
-            download_panel: s.browser_download_panel,
-        });
+/// Controls on the pages use the system UI font (9pt Segoe UI on
+/// Windows 10), like the reference's Configuration pages.
+unsafe fn f9(hwnd: HWND) -> HWND {
+    super::set_ui_font(hwnd);
+    hwnd
+}
+#[allow(clippy::too_many_arguments)]
+unsafe fn page_ctrl(
+    page: HWND,
+    class: PCWSTR,
+    text: &str,
+    style: WINDOW_STYLE,
+    id: usize,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+) -> HWND {
+    f9(ctrl(page, class, text, style, id, x, y, w, h))
+}
+unsafe fn page_label(page: HWND, text: &str, x: i32, y: i32, w: i32) -> HWND {
+    f9(label(page, text, x, y, w))
+}
+/// Right-aligned label (ends at x + w).
+unsafe fn page_label_r(page: HWND, text: &str, x: i32, y: i32, w: i32) -> HWND {
+    page_ctrl(page, w!("STATIC"), text, WINDOW_STYLE(2), 0, x, y, w, 20)
+}
+unsafe fn page_check(page: HWND, text: &str, id: usize, x: i32, y: i32, w: i32) -> HWND {
+    f9(check(page, text, id, x, y, w))
+}
+unsafe fn page_edit(page: HWND, text: &str, id: usize, x: i32, y: i32, w: i32) -> HWND {
+    f9(edit(page, text, id, x, y, w))
+}
+unsafe fn page_mledit(page: HWND, text: &str, id: usize, x: i32, y: i32, w: i32, h: i32) -> HWND {
+    page_ctrl(
+        page,
+        w!("EDIT"),
+        text,
+        WS_BORDER
+            | WS_VSCROLL
+            | WS_TABSTOP
+            | WINDOW_STYLE(ES_MULTILINE as u32 | ES_AUTOVSCROLL as u32),
+        id,
+        x,
+        y,
+        w,
+        h,
+    )
+}
+unsafe fn page_radio(
+    page: HWND,
+    text: &str,
+    id: usize,
+    x: i32,
+    y: i32,
+    w: i32,
+    first: bool,
+) -> HWND {
+    let mut style = WINDOW_STYLE(BS_AUTORADIOBUTTON as u32) | WS_TABSTOP;
+    if first {
+        style |= WS_GROUP;
     }
-    // Two-row tab strip, measured from the reference: 4 over 5.
-    for (i, name) in OPT_TABS.iter().enumerate() {
-        let (x, y, w) = if i < 4 {
-            (8 + i as i32 * 117, 8, 117)
-        } else {
-            (8 + (i - 4) as i32 * 93, 30, 93)
-        };
-        let tab = ctrl(
-            hwnd,
-            w!("BUTTON"),
-            name,
-            WINDOW_STYLE((BS_AUTOCHECKBOX | BS_PUSHLIKE) as u32) | WS_TABSTOP,
-            ID_OPT_TAB0 + i,
-            x,
-            y,
-            w,
-            22,
-        );
-        set_check(tab, i == OPT_TAB_GENERAL);
-    }
-    // Content frame under the tabs.
-    ctrl(
-        hwnd,
+    page_ctrl(page, w!("BUTTON"), text, style, id, x, y, w, 20)
+}
+unsafe fn page_group(page: HWND, text: &str, x: i32, y: i32, w: i32, h: i32) -> HWND {
+    page_ctrl(
+        page,
         w!("BUTTON"),
-        "",
+        text,
         WINDOW_STYLE(BS_GROUPBOX as u32),
         0,
-        8,
-        52,
-        468,
-        488,
+        x,
+        y,
+        w,
+        h,
+    )
+}
+unsafe fn page_button(page: HWND, text: &str, id: usize, x: i32, y: i32, w: i32) -> HWND {
+    f9(button(page, text, id, x, y, w))
+}
+unsafe fn page_combo(
+    page: HWND,
+    items: &[&str],
+    sel: usize,
+    id: usize,
+    x: i32,
+    y: i32,
+    w: i32,
+) -> HWND {
+    f9(combo(page, items, sel, id, x, y, w))
+}
+
+unsafe fn build_options(hwnd: HWND) {
+    let s = settings();
+    // R15: load the saved site logins into the working copy.
+    if let Ok(store) = state().store.lock() {
+        let text = store
+            .get_setting("sites.logins")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        if let Ok(mut slot) = OPT_SITE_LOGINS.lock() {
+            *slot = crate::dialog_logic::parse_site_logins(&text);
+        }
+    }
+    let tab = page_ctrl(
+        hwnd,
+        w!("SysTabControl32"),
+        "",
+        WS_TABSTOP | WINDOW_STYLE(TCS_MULTILINE),
+        ID_OPT_TAB,
+        1,
+        0,
+        414,
+        46,
     );
+    for (i, name) in OPT_TABS.iter().enumerate() {
+        let mut text = wide(name);
+        let item = TCITEMW {
+            mask: TCIF_TEXT,
+            pszText: windows::core::PWSTR(text.as_mut_ptr()),
+            ..Default::default()
+        };
+        send_msg(
+            tab,
+            TCM_INSERTITEMW,
+            Some(WPARAM(i)),
+            Some(LPARAM(&item as *const _ as isize)),
+        );
+    }
+    let _ = send_msg(tab, TCM_SETCURSEL, Some(WPARAM(0)), None);
     if let Ok(mut map) = OPT_CONTROLS.lock() {
         *map = Some(HashMap::new());
     }
@@ -606,21 +721,17 @@ unsafe fn build_options(hwnd: HWND) {
             WINDOW_EX_STYLE(0),
             w!("JDMOptionsPage"),
             PCWSTR::null(),
-            WS_CHILD
-                | if i == OPT_TAB_GENERAL {
-                    WS_VISIBLE
-                } else {
-                    WINDOW_STYLE(0)
-                },
-            16,
-            60,
-            452,
-            472,
+            WS_CHILD | if i == 0 { WS_VISIBLE } else { WINDOW_STYLE(0) },
+            15,
+            46,
+            OPT_PAGE_W,
+            OPT_PAGE_H,
             Some(hwnd),
             None,
             Some(hinstance()),
             None,
         ) {
+            let _ = SetWindowLongPtrW(page, GWLP_USERDATA, i as isize);
             pages.push(page.0 as isize);
             build_options_page(page, i, &s);
         }
@@ -628,316 +739,185 @@ unsafe fn build_options(hwnd: HWND) {
     if let Ok(mut slot) = OPT_PAGES.lock() {
         *slot = pages;
     }
-    // OK (default, accent in the reference) + Help, bottom right.
-    ctrl(
+    // OK is the default button; Help opens the manual.
+    let ok = page_ctrl(
         hwnd,
         w!("BUTTON"),
         "OK",
         WINDOW_STYLE(BS_DEFPUSHBUTTON as u32) | WS_TABSTOP,
         ID_OPT_OK,
-        308,
-        552,
-        80,
-        28,
+        264,
+        477,
+        70,
+        22,
     );
-    ctrl(
+    let _ = ok;
+    page_ctrl(
         hwnd,
         w!("BUTTON"),
         "Help",
         WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP,
         ID_OPT_HELP,
-        396,
-        552,
-        80,
-        28,
-    );
-}
-
-unsafe fn select_options_tab(sel: usize) {
-    if let Ok(pages) = OPT_PAGES.lock() {
-        for (i, raw) in pages.iter().enumerate() {
-            let page = HWND(*raw as *mut _);
-            let _ = ShowWindow(page, if i == sel { SW_SHOW } else { SW_HIDE });
-        }
-    }
-    // Keep exactly one tab pressed. Tabs are dialog children, so
-    // GetDlgItem on the dialog reaches them.
-    let dialog = HWND(OPTIONS_HWND.load(Ordering::Relaxed) as *mut _);
-    for i in 0..OPT_TABS.len() {
-        set_check(dlg_item(dialog, ID_OPT_TAB0 + i), i == sel);
-    }
-}
-
-unsafe fn build_general_page(page: HWND, s: &UiSettings) {
-    // Heading right-aligned, as in the reference.
-    ctrl(
-        page,
-        w!("STATIC"),
-        "Browser/System Integration",
-        WINDOW_STYLE(2), // SS_RIGHT
-        0,
-        172,
-        2,
-        272,
-        20,
-    );
-    ctrl(
-        page,
-        w!("JDMIntegrationIcon"),
-        "",
-        WINDOW_STYLE(0),
-        0,
-        8,
-        24,
-        48,
-        38,
-    );
-    let status = ctrl(
-        page,
-        w!("STATIC"),
-        if s.advanced_browser_integration {
-            "Advanced browser integration is enabled"
-        } else {
-            "Advanced browser integration is disabled"
-        },
-        WINDOW_STYLE(1), // SS_CENTER
-        F_ADV_STATUS,
-        64,
-        64,
-        284,
-        20,
-    );
-    opt_register(F_ADV_STATUS, status);
-    ctrl(
-        page,
-        w!("BUTTON"),
-        "Restart",
-        WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP,
-        ID_OPT_RESTART,
-        356,
-        58,
-        88,
-        28,
-    );
-    opt_register(
-        F_START_WIN,
-        check(
-            page,
-            "Launch Jubayer Download Manager on startup",
-            F_START_WIN,
-            8,
-            96,
-            436,
-        ),
-    );
-    opt_register(
-        F_CLIPBOARD,
-        check(
-            page,
-            "Automatically start downloading of URLs placed to clipboard",
-            F_CLIPBOARD,
-            8,
-            120,
-            436,
-        ),
-    );
-    set_check(opt_ctrl(F_START_WIN), s.start_with_windows);
-    set_check(opt_ctrl(F_CLIPBOARD), s.capture_clipboard);
-    // Capture checklist in a group box, with its own scrollbar.
-    ctrl(
-        page,
-        w!("BUTTON"),
-        "Capture downloads from the following browsers:",
-        WINDOW_STYLE(BS_GROUPBOX as u32),
-        0,
-        8,
-        150,
-        436,
-        190,
-    );
-    let mut browsers: Vec<(String, bool)> = vec![
-        (BROWSER_NAMES[0].into(), s.capture_safari),
-        (BROWSER_NAMES[1].into(), s.capture_chrome),
-        (BROWSER_NAMES[2].into(), s.capture_ie),
-        (BROWSER_NAMES[3].into(), s.capture_edge),
-        (BROWSER_NAMES[4].into(), s.capture_edge_legacy),
-        (BROWSER_NAMES[5].into(), s.capture_firefox),
-        (BROWSER_NAMES[6].into(), s.capture_opera),
-    ];
-    for name in s.custom_browsers.split(';').map(str::trim) {
-        if !name.is_empty() {
-            browsers.push((name.to_string(), true));
-        }
-    }
-    let list = ctrl(
-        page,
-        w!("LISTBOX"),
-        "",
-        WS_BORDER
-            | WS_TABSTOP
-            | WS_VSCROLL
-            | WINDOW_STYLE((LBS_OWNERDRAWFIXED | LBS_NOTIFY) as u32),
-        F_BROWSER_LIST,
-        18,
-        172,
-        416,
-        158,
-    );
-    opt_register(F_BROWSER_LIST, list);
-    let _ = SetWindowTheme(
-        list,
-        if Palette::theme_is_dark(s.theme) {
-            w!("DarkMode_Explorer")
-        } else {
-            w!("Explorer")
-        },
-        PCWSTR::null(),
-    );
-    send_msg(list, LB_SETITEMHEIGHT, Some(WPARAM(0)), Some(LPARAM(20)));
-    for (name, _) in &browsers {
-        let t = wide(name);
-        send_msg(list, LB_ADDSTRING, None, Some(LPARAM(t.as_ptr() as isize)));
-    }
-    if let Ok(mut slot) = OPT_BROWSERS.lock() {
-        *slot = browsers;
-    }
-    ctrl(
-        page,
-        w!("BUTTON"),
-        "Add browser...",
-        WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP,
-        ID_OPT_ADD_BROWSER,
-        336,
-        348,
-        108,
-        28,
-    );
-    label(
-        page,
-        "Customize keys to prevent or force downloading with JDM",
-        8,
-        388,
-        340,
-    );
-    ctrl(
-        page,
-        w!("BUTTON"),
-        "Keys...",
-        WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP,
-        ID_OPT_KEYS,
-        356,
-        382,
-        88,
-        28,
-    );
-    label(
-        page,
-        "Customize JDM menu items in context menu of browsers",
-        8,
-        420,
-        340,
-    );
-    ctrl(
-        page,
-        w!("BUTTON"),
-        "Edit...",
-        WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP,
-        ID_OPT_MENU_EDIT,
-        356,
-        414,
-        88,
-        28,
-    );
-    label(
-        page,
-        "Customize JDM Download panels in browsers",
-        8,
-        452,
-        340,
-    );
-    ctrl(
-        page,
-        w!("BUTTON"),
-        "Edit...",
-        WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP,
-        ID_OPT_PANEL_EDIT,
-        356,
-        446,
-        88,
-        28,
+        341,
+        477,
+        72,
+        22,
     );
 }
 
 unsafe fn build_options_page(page: HWND, index: usize, s: &UiSettings) {
-    let x = 16;
     match index {
-        4 => build_general_page(page, s),
-        5 => {
+        0 => {
+            // General: startup, clipboard, browser capture, tray, language.
+            opt_register(
+                F_START_WIN,
+                page_check(
+                    page,
+                    "Launch Jubayer Download Manager on startup",
+                    F_START_WIN,
+                    20,
+                    46,
+                    340,
+                ),
+            );
+            opt_register(
+                F_CLIPBOARD,
+                page_check(
+                    page,
+                    "Automatically start downloading of URLs placed to clipboard",
+                    F_CLIPBOARD,
+                    20,
+                    72,
+                    340,
+                ),
+            );
+            page_group(
+                page,
+                "Capture downloads from the following browsers:",
+                16,
+                100,
+                349,
+                112,
+            );
+            page_ctrl(page, w!("STATIC"), "", WS_BORDER, 0, 28, 122, 325, 84);
+            opt_register(
+                F_CAP_CHROME,
+                page_check(page, "Google Chrome", F_CAP_CHROME, 36, 126, 220),
+            );
+            opt_register(
+                F_CAP_EDGE,
+                page_check(page, "Microsoft Edge", F_CAP_EDGE, 36, 150, 220),
+            );
+            opt_register(
+                F_CAP_FIREFOX,
+                page_check(page, "Mozilla Firefox", F_CAP_FIREFOX, 36, 174, 220),
+            );
+            opt_register(
+                F_SHOW_TIPS,
+                page_check(
+                    page,
+                    "Show 'Tip of the Day' on startup",
+                    F_SHOW_TIPS,
+                    20,
+                    224,
+                    340,
+                ),
+            );
+            opt_register(
+                F_MIN_TRAY,
+                page_check(
+                    page,
+                    "Minimize JDM to the tray icon",
+                    F_MIN_TRAY,
+                    20,
+                    250,
+                    340,
+                ),
+            );
+            opt_register(
+                F_CLOSE_TRAY,
+                page_check(
+                    page,
+                    "Close button hides JDM to the tray (use Exit in the tray menu to quit)",
+                    F_CLOSE_TRAY,
+                    20,
+                    276,
+                    345,
+                ),
+            );
+            page_label(page, "Language:", 20, 314, 80);
+            opt_register(
+                F_LANGUAGE,
+                page_combo(
+                    page,
+                    &["English", "বাংলা"],
+                    if s.language == "বাংলা" {
+                        1
+                    } else {
+                        0
+                    },
+                    F_LANGUAGE,
+                    100,
+                    310,
+                    180,
+                ),
+            );
+            set_check(opt_ctrl(F_START_WIN), s.start_with_windows);
+            set_check(opt_ctrl(F_CLIPBOARD), s.capture_clipboard);
+            set_check(opt_ctrl(F_CAP_CHROME), s.capture_chrome);
+            set_check(opt_ctrl(F_CAP_EDGE), s.capture_edge);
+            set_check(opt_ctrl(F_CAP_FIREFOX), s.capture_firefox);
+            set_check(opt_ctrl(F_SHOW_TIPS), s.show_tips);
+            set_check(opt_ctrl(F_MIN_TRAY), s.minimize_to_tray);
+            set_check(opt_ctrl(F_CLOSE_TRAY), s.close_to_tray);
+        }
+        1 => {
             // File types
-            label(page, "File types to capture (space separated):", x, 16, 420);
+            page_label(
+                page,
+                "Automatically start downloading the following file types:",
+                20,
+                44,
+                345,
+            );
             opt_register(
                 F_FILE_TYPES,
-                edit(page, &s.file_types, F_FILE_TYPES, x, 40, 420),
+                page_mledit(page, &s.file_types, F_FILE_TYPES, 22, 64, 316, 96),
             );
-            label(page, "Never capture these types:", x, 80, 420);
+            page_button(page, "Default", ID_OPT_DEFAULT_TYPES, 276, 166, 72);
+            page_label(
+                page,
+                "Don't start downloading for the following file types:",
+                20,
+                200,
+                345,
+            );
             opt_register(
                 F_EXCLUDED,
-                edit(page, &s.excluded_types, F_EXCLUDED, x, 104, 420),
+                page_mledit(page, &s.excluded_types, F_EXCLUDED, 22, 220, 316, 56),
             );
-            opt_register(
-                F_VIDEO_CAPTURE,
-                check(
-                    page,
-                    "Capture video downloads from browsers",
-                    F_VIDEO_CAPTURE,
-                    x,
-                    148,
-                    420,
-                ),
-            );
-            set_check(opt_ctrl(F_VIDEO_CAPTURE), s.video_capture);
-            label(page, "Minimum video size (MB):", x, 184, 260);
-            opt_register(
-                F_VIDEO_MIN,
-                edit(
-                    page,
-                    &s.video_min_mb.to_string(),
-                    F_VIDEO_MIN,
-                    x + 270,
-                    180,
-                    80,
-                ),
-            );
-            label(page, "Video formats (space separated):", x, 224, 420);
-            opt_register(
-                F_VIDEO_FORMATS,
-                edit(page, &s.video_formats, F_VIDEO_FORMATS, x, 248, 420),
-            );
+            page_label(page, "(separate names by spaces)", 22, 280, 300);
+            page_button(page, "Default", ID_OPT_DEFAULT_EXCLUDED, 276, 244, 72);
         }
-        6 => {
-            // Save to
-            label(
+        2 => {
+            // Save to: default folder + one folder per category
+            page_label(
                 page,
-                "Default download folder (empty = Downloads\\JDM):",
-                x,
-                16,
-                420,
+                "Default download directory (empty = Downloads\\JDM):",
+                20,
+                44,
+                345,
             );
             opt_register(
                 F_FOLDER,
-                edit(page, &s.download_folder, F_FOLDER, x, 40, 420),
+                page_edit(page, &s.download_folder, F_FOLDER, 22, 64, 290),
             );
-            label(
-                page,
-                "Save folder per category (empty = default folder):",
-                x,
-                80,
-                420,
-            );
+            page_button(page, "...", ID_OPT_BROWSE_FOLDER, 318, 62, 42);
+            page_label(page, "Save files of each category to:", 20, 104, 345);
             let app = state();
             for (i, name) in CATEGORY_NAMES.iter().enumerate() {
-                let y = 112 + i as i32 * 40;
-                label(page, name, x, y + 3, 110);
+                let y = 128 + i as i32 * 28;
+                page_label(page, name, 22, y + 3, 88);
                 let saved = app
                     .store
                     .lock()
@@ -951,375 +931,307 @@ unsafe fn build_options_page(page: HWND, index: usize, s: &UiSettings) {
                     .unwrap_or_default();
                 opt_register(
                     F_CAT_FOLDER0 + i,
-                    edit(page, &saved, F_CAT_FOLDER0 + i, x + 120, y, 300),
+                    page_edit(page, &saved, F_CAT_FOLDER0 + i, 112, y, 200),
                 );
+                page_button(page, "...", ID_OPT_CAT_BROWSE0 + i, 318, y - 1, 42);
             }
+            page_label(
+                page,
+                "(Leave a category empty to use the default directory.)",
+                20,
+                306,
+                345,
+            );
         }
-        7 => {
-            // Downloads
-            label(page, "Default connections per download (1-32):", x, 16, 300);
+        3 => {
+            // Downloads: dialogs, duplicates, user-agent
             opt_register(
-                F_CONNECTIONS,
-                edit(
+                F_SHOW_COMPLETE,
+                page_check(
                     page,
-                    &s.connections.to_string(),
-                    F_CONNECTIONS,
-                    x + 310,
-                    12,
-                    70,
-                ),
-            );
-            label(page, "Speed limit KB/s (0 = unlimited):", x, 52, 300);
-            opt_register(
-                F_SPEED_LIMIT,
-                edit(
-                    page,
-                    &s.speed_limit_kbps.to_string(),
-                    F_SPEED_LIMIT,
-                    x + 310,
-                    48,
-                    90,
-                ),
-            );
-            label(page, "Retry count on error:", x, 88, 300);
-            opt_register(
-                F_RETRY,
-                edit(page, &s.retry_count.to_string(), F_RETRY, x + 310, 84, 70),
-            );
-            label(page, "Connection timeout (seconds):", x, 124, 300);
-            opt_register(
-                F_TIMEOUT,
-                edit(
-                    page,
-                    &s.timeout_secs.to_string(),
-                    F_TIMEOUT,
-                    x + 310,
-                    120,
-                    70,
+                    "Show download complete dialog",
+                    F_SHOW_COMPLETE,
+                    20,
+                    46,
+                    340,
                 ),
             );
             opt_register(
                 F_CONFIRM_DEL,
-                check(
+                page_check(
                     page,
                     "Ask before deleting a download",
                     F_CONFIRM_DEL,
-                    x,
-                    164,
-                    420,
+                    20,
+                    72,
+                    340,
                 ),
             );
+            page_label(page, "If a duplicate download link is added:", 20, 110, 345);
             opt_register(
-                F_MIN_TRAY,
-                check(page, "Minimize to tray icon", F_MIN_TRAY, x, 196, 420),
-            );
-            opt_register(
-                F_CLOSE_TRAY,
-                check(
+                F_DUP_ACTION,
+                page_combo(
                     page,
-                    "Close button hides JDM to tray (Exit from tray menu quits)",
-                    F_CLOSE_TRAY,
-                    x,
-                    228,
-                    420,
+                    &[
+                        "Show a dialog and ask what to do.",
+                        "Download the file with a different name",
+                        "Overwrite the existing file",
+                        "Resume the existing download",
+                    ],
+                    s.duplicate_action as usize,
+                    F_DUP_ACTION,
+                    22,
+                    130,
+                    337,
                 ),
             );
-            set_check(opt_ctrl(F_CONFIRM_DEL), s.confirm_delete);
-            set_check(opt_ctrl(F_MIN_TRAY), s.minimize_to_tray);
-            set_check(opt_ctrl(F_CLOSE_TRAY), s.close_to_tray);
-            let sched = scheduler_settings();
-            opt_register(
-                F_SCHED_ENABLED,
-                check(
-                    page,
-                    "Enable scheduler (start/stop the queue automatically)",
-                    F_SCHED_ENABLED,
-                    x,
-                    268,
-                    420,
-                ),
-            );
-            set_check(opt_ctrl(F_SCHED_ENABLED), sched.enabled);
-            button(
+            page_label(
                 page,
-                "Open Scheduler...",
-                ID_OPT_OPEN_SCHEDULER,
-                x,
-                300,
-                180,
+                "User-Agent for manually added downloads:",
+                20,
+                170,
+                345,
             );
-            button(
-                page,
-                "Reset all settings to defaults",
-                ID_OPT_RESET,
-                x,
-                344,
-                260,
-            );
-        }
-        8 => {
-            // Connection
-            label(page, "User-Agent (empty = JDM default):", x, 16, 420);
             opt_register(
                 F_USER_AGENT,
-                edit(page, &s.user_agent, F_USER_AGENT, x, 40, 420),
+                page_edit(page, &s.user_agent, F_USER_AGENT, 22, 190, 337),
             );
-            label(page, "Language:", x, 88, 90);
+            page_label(page, "(Leave empty to use JDM's own value.)", 22, 218, 345);
+            set_check(opt_ctrl(F_SHOW_COMPLETE), s.show_complete_dialog);
+            set_check(opt_ctrl(F_CONFIRM_DEL), s.confirm_delete);
+        }
+        4 => {
+            // Connection: max connections, speed limiter, retry
+            page_group(page, "Max. connections number", 16, 44, 349, 66);
+            page_label_r(page, "Default max. connection number", 30, 80, 190);
+            let items: Vec<String> = (1..=jdm_core::MAX_CONNECTIONS)
+                .map(|n| n.to_string())
+                .collect();
+            let refs: Vec<&str> = items.iter().map(String::as_str).collect();
             opt_register(
-                F_LANGUAGE,
-                combo(
+                F_CONNECTIONS,
+                page_combo(
                     page,
-                    &["English", "বাংলা"],
-                    if s.language == "বাংলা" {
-                        1
-                    } else {
-                        0
-                    },
-                    F_LANGUAGE,
-                    x + 96,
-                    84,
-                    180,
-                ),
-            );
-            opt_register(F_DARK, check(page, "Dark mode", F_DARK, x, 128, 220));
-            set_check(opt_ctrl(F_DARK), s.dark_mode);
-            label(
-                page,
-                "Light/Dark Classic live under View > Theme; this toggle switches brightness.",
-                x,
-                156,
-                420,
-            );
-            opt_register(
-                F_TIPS,
-                check(page, "Show Tip of the Day on startup", F_TIPS, x, 196, 420),
-            );
-            set_check(opt_ctrl(F_TIPS), s.show_tips);
-            opt_register(
-                F_UPDATES,
-                check(
-                    page,
-                    "Check for updates automatically",
-                    F_UPDATES,
-                    x,
+                    &refs,
+                    (s.connections as usize).saturating_sub(1),
+                    F_CONNECTIONS,
                     228,
-                    420,
+                    76,
+                    120,
                 ),
             );
-            set_check(opt_ctrl(F_UPDATES), s.check_updates);
-            label(
-                page,
-                &format!("Jubayer Download Manager v{}", jdm_core::VERSION),
-                x,
-                268,
-                420,
+            page_group(page, "Speed Limiter", 16, 120, 349, 86);
+            page_label_r(page, "Limit the download speed to", 30, 150, 190);
+            opt_register(
+                F_SPEED_LIMIT,
+                page_edit(
+                    page,
+                    &s.speed_limit_kbps.to_string(),
+                    F_SPEED_LIMIT,
+                    228,
+                    146,
+                    70,
+                ),
+            );
+            page_label(page, "KB/sec (0 = unlimited)", 22, 176, 300);
+            page_group(page, "Retry", 16, 216, 349, 100);
+            page_label_r(page, "Retry count on error:", 30, 242, 190);
+            opt_register(
+                F_RETRY,
+                page_edit(page, &s.retry_count.to_string(), F_RETRY, 228, 238, 60),
+            );
+            page_label_r(page, "Connection timeout (seconds):", 30, 272, 190);
+            opt_register(
+                F_TIMEOUT,
+                page_edit(page, &s.timeout_secs.to_string(), F_TIMEOUT, 228, 268, 60),
             );
         }
-        0 => {
+        5 => {
             // Proxy / Socks
-            label(page, "Proxy mode:", x, 16, 120);
             opt_register(
-                F_PROXY_MODE,
-                combo(
+                F_PROXY_NONE,
+                page_radio(page, "No proxy/socks", F_PROXY_NONE, 22, 46, 300, true),
+            );
+            opt_register(
+                F_PROXY_SYSTEM,
+                page_radio(
                     page,
-                    &["No proxy", "Use system proxy", "Manual proxy"],
-                    s.proxy_mode as usize,
-                    F_PROXY_MODE,
-                    x + 130,
-                    12,
-                    220,
+                    "Use system settings",
+                    F_PROXY_SYSTEM,
+                    22,
+                    82,
+                    300,
+                    false,
                 ),
             );
-            label(page, "Proxy host:", x, 56, 120);
+            opt_register(
+                F_PROXY_MANUAL,
+                page_radio(
+                    page,
+                    "Manual proxy/socks configuration",
+                    F_PROXY_MANUAL,
+                    22,
+                    118,
+                    300,
+                    false,
+                ),
+            );
+            set_check(opt_ctrl(F_PROXY_NONE), s.proxy_mode == 0);
+            set_check(opt_ctrl(F_PROXY_SYSTEM), s.proxy_mode == 1);
+            set_check(opt_ctrl(F_PROXY_MANUAL), s.proxy_mode >= 2);
+            page_label(page, "Proxy server address", 22, 146, 160);
+            page_label(page, "Port", 232, 146, 40);
             opt_register(
                 F_PROXY_HOST,
-                edit(page, &s.proxy_host, F_PROXY_HOST, x + 130, 52, 290),
+                page_edit(page, &s.proxy_host, F_PROXY_HOST, 22, 166, 200),
             );
-            label(page, "Proxy port:", x, 92, 120);
             opt_register(
                 F_PROXY_PORT,
-                edit(
-                    page,
-                    &s.proxy_port.to_string(),
-                    F_PROXY_PORT,
-                    x + 130,
-                    88,
-                    90,
-                ),
+                page_edit(page, &s.proxy_port.to_string(), F_PROXY_PORT, 232, 166, 60),
             );
-            label(
+            page_label(
                 page,
-                "(Manual or system proxy is used for downloads.)",
-                x,
-                132,
-                420,
+                "JDM uses this proxy for every download.",
+                22,
+                204,
+                340,
             );
         }
-        1 => {
-            // Sites Logins: session-only, usernames listed, never saved.
-            label(
+        // R15: Sites Logins page (index 6) — host/user/password list.
+        6 => {
+            let page_list = page_ctrl(
                 page,
-                "Site logins kept for this session only (host — username):",
-                x,
-                16,
-                420,
+                w!("LISTBOX"),
+                "",
+                WS_TABSTOP | WINDOW_STYLE((LBS_NOTIFY | LBS_HASSTRINGS) as u32 | WS_VSCROLL.0),
+                F_SITE_LIST,
+                22,
+                118,
+                316,
+                150,
             );
-            let app = state();
-            let mut logins: Vec<String> = app
-                .session_auth
-                .lock()
-                .map(|map| {
-                    map.iter()
-                        .map(|(host, cred)| format!("{host} — {}", cred.username))
-                        .collect()
-                })
-                .unwrap_or_default();
-            logins.sort();
-            let text = if logins.is_empty() {
-                "No site logins in this session.\r\nWhen a site or proxy asks for a username and password, JDM keeps it for this session only and lists it here.".to_string()
-            } else {
-                logins.join("\r\n")
-            };
-            let list = ctrl(
+            if let Ok(logins) = OPT_SITE_LOGINS.lock() {
+                for l in logins.iter() {
+                    let mut line = wide(&format!("{}  —  {}", l.host, l.username));
+                    send_msg(
+                        page_list,
+                        LB_ADDSTRING,
+                        None,
+                        Some(LPARAM(line.as_mut_ptr() as isize)),
+                    );
+                }
+            }
+            page_label(page, "Site (host):", 22, 284, 120);
+            page_edit(page, "", F_SITE_HOST, 140, 280, 198);
+            page_label(page, "User name:", 22, 312, 120);
+            page_edit(page, "", F_SITE_USER, 140, 308, 198);
+            page_label(page, "Password:", 22, 340, 120);
+            page_edit(page, "", F_SITE_PASS, 140, 336, 198);
+            page_button(page, "Add", ID_OPT_SITE_ADD, 140, 368, 90);
+            page_button(page, "Remove selected", ID_OPT_SITE_DEL, 240, 368, 120);
+            page_label(
                 page,
-                w!("EDIT"),
-                &text,
-                WS_BORDER
-                    | WS_VSCROLL
-                    | WINDOW_STYLE((ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32),
-                F_SITE_LOGINS,
-                x,
-                44,
-                420,
-                200,
-            );
-            opt_register(F_SITE_LOGINS, list);
-            button(
-                page,
-                "Clear session logins",
-                ID_OPT_CLEAR_LOGINS,
-                x,
-                260,
-                200,
+                "Logins are used when a site asks for a user name and password. They stay in the local settings store.",
+                22,
+                396,
+                340,
             );
         }
-        2 => {
-            // Dial Up / VPN
-            label(page, "Connection type:", x, 16, 160);
-            opt_register(
-                F_CONN_TYPE,
-                combo(
-                    page,
-                    &["LAN / Broadband", "Metered connection", "Dial-up / VPN"],
-                    s.connection_type as usize,
-                    F_CONN_TYPE,
-                    x + 170,
-                    12,
-                    220,
-                ),
-            );
-            opt_register(
-                F_TIMED_ENABLED,
-                check(
-                    page,
-                    "Limit speed during set hours (timed limit)",
-                    F_TIMED_ENABLED,
-                    x,
-                    60,
-                    420,
-                ),
-            );
-            set_check(opt_ctrl(F_TIMED_ENABLED), s.timed_limit_enabled);
-            label(page, "Limit starts (HH:MM):", x, 96, 220);
-            opt_register(
-                F_TIMED_START,
-                edit(
-                    page,
-                    &format_time_hhmm(s.timed_limit_start),
-                    F_TIMED_START,
-                    x + 230,
-                    92,
-                    80,
-                ),
-            );
-            label(page, "Limit ends (HH:MM):", x, 132, 220);
-            opt_register(
-                F_TIMED_STOP,
-                edit(
-                    page,
-                    &format_time_hhmm(s.timed_limit_stop),
-                    F_TIMED_STOP,
-                    x + 230,
-                    128,
-                    80,
-                ),
-            );
-            label(page, "Timed speed limit KB/s:", x, 168, 220);
-            opt_register(
-                F_TIMED_KBPS,
-                edit(
-                    page,
-                    &s.timed_limit_kbps.to_string(),
-                    F_TIMED_KBPS,
-                    x + 230,
-                    164,
-                    90,
-                ),
-            );
-        }
-        _ => {
+        // Sounds (renumbered from 6 for the Sites Logins page).
+        7 => {
             // Sounds
+            page_group(page, "Select sounds for JDM events", 16, 44, 349, 100);
             opt_register(
                 F_SOUNDS,
-                check(page, "Play sounds on download events", F_SOUNDS, x, 16, 420),
+                page_check(page, "Play sounds for events", F_SOUNDS, 32, 62, 300),
             );
             opt_register(
                 F_SOUND_COMPLETE,
-                check(
-                    page,
-                    "Sound when a download completes",
-                    F_SOUND_COMPLETE,
-                    x,
-                    48,
-                    420,
-                ),
+                page_check(page, "Download complete", F_SOUND_COMPLETE, 48, 88, 300),
             );
             opt_register(
                 F_SOUND_ERROR,
-                check(
-                    page,
-                    "Sound when a download fails",
-                    F_SOUND_ERROR,
-                    x,
-                    80,
-                    420,
-                ),
+                page_check(page, "Download failed", F_SOUND_ERROR, 48, 112, 300),
             );
-            opt_register(
-                F_TOAST_COMPLETE,
-                check(
-                    page,
-                    "Show tray notification when a download completes",
-                    F_TOAST_COMPLETE,
-                    x,
-                    124,
-                    420,
-                ),
-            );
-            opt_register(
-                F_TOAST_ERROR,
-                check(
-                    page,
-                    "Show tray notification when a download fails",
-                    F_TOAST_ERROR,
-                    x,
-                    156,
-                    420,
-                ),
+            page_label(
+                page,
+                "JDM plays its own short tones; no external sound files are needed.",
+                22,
+                166,
+                345,
             );
             set_check(opt_ctrl(F_SOUNDS), s.play_sounds);
             set_check(opt_ctrl(F_SOUND_COMPLETE), s.sound_on_complete);
             set_check(opt_ctrl(F_SOUND_ERROR), s.sound_on_error);
+        }
+        // Appearance (renumbered from 7).
+        8 => {
+            // Appearance
+            page_label(page, "Theme:", 22, 52, 60);
+            let names = crate::settings::THEME_NAMES;
+            opt_register(
+                F_THEME,
+                page_combo(page, &names, s.theme as usize, F_THEME, 86, 48, 240),
+            );
+            page_label(
+                page,
+                "The theme applies when you press OK. The View menu can switch it as well.",
+                22,
+                86,
+                345,
+            );
+        }
+        _ => {
+            // Advanced
+            opt_register(
+                F_UPDATES,
+                page_check(
+                    page,
+                    "Check for updates automatically",
+                    F_UPDATES,
+                    22,
+                    50,
+                    340,
+                ),
+            );
+            opt_register(
+                F_TOAST_COMPLETE,
+                page_check(
+                    page,
+                    "Show a tray notification when a download completes",
+                    F_TOAST_COMPLETE,
+                    22,
+                    76,
+                    345,
+                ),
+            );
+            opt_register(
+                F_TOAST_ERROR,
+                page_check(
+                    page,
+                    "Show a tray notification when a download fails",
+                    F_TOAST_ERROR,
+                    22,
+                    102,
+                    345,
+                ),
+            );
+            page_button(
+                page,
+                "Reset all settings to defaults",
+                ID_OPT_RESET,
+                22,
+                150,
+                220,
+            );
+            page_label(
+                page,
+                &format!("Jubayer Download Manager v{}", jdm_core::VERSION),
+                22,
+                190,
+                340,
+            );
+            set_check(opt_ctrl(F_UPDATES), s.check_updates);
             set_check(opt_ctrl(F_TOAST_COMPLETE), s.toast_on_complete);
             set_check(opt_ctrl(F_TOAST_ERROR), s.toast_on_error);
         }
@@ -1329,16 +1241,14 @@ unsafe fn build_options_page(page: HWND, index: usize, s: &UiSettings) {
 unsafe fn read_options() -> UiSettings {
     let old = settings();
     let num = |id: usize, fallback: u32| get_text(opt_ctrl(id)).parse().unwrap_or(fallback);
-    let browsers = OPT_BROWSERS.lock().map(|b| b.clone()).unwrap_or_default();
-    let capture = |i: usize, fallback: bool| browsers.get(i).map(|item| item.1).unwrap_or(fallback);
-    let custom_browsers = browsers
-        .iter()
-        .skip(BROWSER_NAMES.len())
-        .filter(|item| item.1)
-        .map(|item| item.0.clone())
-        .collect::<Vec<_>>()
-        .join(";");
-    let pending = OPT_PENDING.lock().ok().and_then(|p| p.clone());
+    let sel = |id: usize| send_msg(opt_ctrl(id), CB_GETCURSEL, None, None).0;
+    let radio = |ids: &[usize]| {
+        ids.iter()
+            .position(|id| get_check(opt_ctrl(*id)))
+            .map(|i| i as u32)
+            .unwrap_or(0)
+    };
+    let theme = sel(F_THEME).max(0) as u32;
     UiSettings {
         start_with_windows: get_check(opt_ctrl(F_START_WIN)),
         minimize_to_tray: get_check(opt_ctrl(F_MIN_TRAY)),
@@ -1346,77 +1256,50 @@ unsafe fn read_options() -> UiSettings {
         confirm_delete: get_check(opt_ctrl(F_CONFIRM_DEL)),
         play_sounds: get_check(opt_ctrl(F_SOUNDS)),
         capture_clipboard: get_check(opt_ctrl(F_CLIPBOARD)),
-        connections: num(F_CONNECTIONS, old.connections),
+        connections: if sel(F_CONNECTIONS) >= 0 {
+            sel(F_CONNECTIONS) as u32 + 1
+        } else {
+            old.connections
+        },
         speed_limit_kbps: num(F_SPEED_LIMIT, old.speed_limit_kbps),
         retry_count: num(F_RETRY, old.retry_count),
         timeout_secs: num(F_TIMEOUT, old.timeout_secs),
         download_folder: get_text(opt_ctrl(F_FOLDER)),
         file_types: get_text(opt_ctrl(F_FILE_TYPES)),
         excluded_types: get_text(opt_ctrl(F_EXCLUDED)),
-        proxy_mode: send_msg(opt_ctrl(F_PROXY_MODE), CB_GETCURSEL, None, None)
-            .0
-            .max(0) as u32,
+        proxy_mode: radio(&[F_PROXY_NONE, F_PROXY_SYSTEM, F_PROXY_MANUAL]),
         proxy_host: get_text(opt_ctrl(F_PROXY_HOST)),
         proxy_port: num(F_PROXY_PORT, old.proxy_port),
         user_agent: get_text(opt_ctrl(F_USER_AGENT)),
-        connection_type: send_msg(opt_ctrl(F_CONN_TYPE), CB_GETCURSEL, None, None)
-            .0
-            .max(0) as u32,
-        capture_safari: capture(0, old.capture_safari),
-        capture_chrome: capture(1, old.capture_chrome),
-        capture_ie: capture(2, old.capture_ie),
-        capture_edge: capture(3, old.capture_edge),
-        capture_edge_legacy: capture(4, old.capture_edge_legacy),
-        capture_firefox: capture(5, old.capture_firefox),
-        capture_opera: capture(6, old.capture_opera),
-        custom_browsers,
-        advanced_browser_integration: old.advanced_browser_integration,
-        browser_context_menu: pending
-            .as_ref()
-            .map(|p| p.context_menu)
-            .unwrap_or(old.browser_context_menu),
-        browser_download_panel: pending
-            .as_ref()
-            .map(|p| p.download_panel)
-            .unwrap_or(old.browser_download_panel),
+        connection_type: old.connection_type,
+        capture_chrome: get_check(opt_ctrl(F_CAP_CHROME)),
+        capture_edge: get_check(opt_ctrl(F_CAP_EDGE)),
+        capture_firefox: get_check(opt_ctrl(F_CAP_FIREFOX)),
         toast_on_complete: get_check(opt_ctrl(F_TOAST_COMPLETE)),
         toast_on_error: get_check(opt_ctrl(F_TOAST_ERROR)),
-        dark_mode: get_check(opt_ctrl(F_DARK)),
-        // Dark toggle selects Dark Classic / Light Classic.
-        theme: match (
-            get_check(opt_ctrl(F_DARK)),
-            Palette::theme_is_dark(old.theme),
-        ) {
-            (true, false) => 0,
-            (false, true) => 1,
-            _ => old.theme,
-        },
-        language: if send_msg(opt_ctrl(F_LANGUAGE), CB_GETCURSEL, None, None).0 == 1 {
+        dark_mode: Palette::theme_is_dark(theme),
+        theme,
+        language: if sel(F_LANGUAGE) == 1 {
             "বাংলা".into()
         } else {
             "English".into()
         },
         check_updates: get_check(opt_ctrl(F_UPDATES)),
-        show_tips: get_check(opt_ctrl(F_TIPS)),
+        show_tips: get_check(opt_ctrl(F_SHOW_TIPS)),
         sound_on_complete: get_check(opt_ctrl(F_SOUND_COMPLETE)),
         sound_on_error: get_check(opt_ctrl(F_SOUND_ERROR)),
-        hotkey_add: pending
-            .as_ref()
-            .map(|p| p.hotkey_add.clone())
-            .unwrap_or_else(|| old.hotkey_add.clone()),
-        hotkey_delete: pending
-            .as_ref()
-            .map(|p| p.hotkey_delete)
-            .unwrap_or(old.hotkey_delete),
-        video_capture: get_check(opt_ctrl(F_VIDEO_CAPTURE)),
-        video_min_mb: num(F_VIDEO_MIN, old.video_min_mb),
-        video_formats: get_text(opt_ctrl(F_VIDEO_FORMATS)),
-        timed_limit_enabled: get_check(opt_ctrl(F_TIMED_ENABLED)),
-        timed_limit_start: parse_time_hhmm(&get_text(opt_ctrl(F_TIMED_START)))
-            .unwrap_or(old.timed_limit_start),
-        timed_limit_stop: parse_time_hhmm(&get_text(opt_ctrl(F_TIMED_STOP)))
-            .unwrap_or(old.timed_limit_stop),
-        timed_limit_kbps: num(F_TIMED_KBPS, old.timed_limit_kbps),
+        // Fields edited by their own dialogs keep their stored values.
+        hotkey_add: old.hotkey_add.clone(),
+        hotkey_delete: old.hotkey_delete,
+        video_capture: old.video_capture,
+        video_min_mb: old.video_min_mb,
+        video_formats: old.video_formats.clone(),
+        timed_limit_enabled: old.timed_limit_enabled,
+        timed_limit_start: old.timed_limit_start,
+        timed_limit_stop: old.timed_limit_stop,
+        timed_limit_kbps: old.timed_limit_kbps,
+        show_complete_dialog: get_check(opt_ctrl(F_SHOW_COMPLETE)),
+        duplicate_action: sel(F_DUP_ACTION).max(0) as u32,
     }
     .sanitized()
 }
@@ -1430,7 +1313,7 @@ unsafe fn apply_options() {
             &format!("Settings saved, but the start-with-Windows entry could not be updated:\n{e}"),
         );
     }
-    // Category folders + scheduler enable mirror.
+    // Category folders.
     let app = state();
     if let Ok(store) = app.store.lock() {
         for (i, name) in CATEGORY_NAMES.iter().enumerate() {
@@ -1440,163 +1323,7 @@ unsafe fn apply_options() {
             );
         }
     }
-    let mut sched = scheduler_settings();
-    sched.enabled = get_check(opt_ctrl(F_SCHED_ENABLED));
-    save_scheduler(sched);
     apply_theme();
-}
-
-unsafe fn yes_no(text: &str) -> Option<bool> {
-    match text.trim().to_ascii_lowercase().as_str() {
-        "yes" | "y" | "true" | "1" => Some(true),
-        "no" | "n" | "false" | "0" => Some(false),
-        _ => None,
-    }
-}
-
-unsafe fn opt_add_browser(hwnd: HWND) {
-    let spec = GenericDialogSpec::new(
-        "Add browser",
-        "Type the browser name to add it to the capture list. It is saved when you press OK.",
-        &["Add", "Cancel"],
-    )
-    .with_fields(vec![crate::catalog::GenericField::new("Browser:", "")]);
-    let answer = show_generic(spec);
-    if answer.button != Some(0) {
-        return;
-    }
-    let name = answer.fields.first().cloned().unwrap_or_default();
-    let name = name.trim().to_string();
-    if name.is_empty() {
-        message(hwnd, "Add browser", "Browser name cannot be empty.");
-        return;
-    }
-    let list = opt_ctrl(F_BROWSER_LIST);
-    let t = wide(&name);
-    send_msg(list, LB_ADDSTRING, None, Some(LPARAM(t.as_ptr() as isize)));
-    if let Ok(mut browsers) = OPT_BROWSERS.lock() {
-        browsers.push((name, true));
-    }
-    let _ = InvalidateRect(list, None, true);
-}
-
-unsafe fn opt_keys(hwnd: HWND) {
-    let pending = OPT_PENDING.lock().ok().and_then(|p| p.clone());
-    let Some(mut pending) = pending else { return };
-    let spec = GenericDialogSpec::new(
-        "Customize keys",
-        "Add-download hotkey is Ctrl + one letter (A-Z). Delete key removes the selected download (with confirmation) when enabled.",
-        &["Save", "Cancel"],
-    )
-    .with_fields(vec![
-        crate::catalog::GenericField::new("Ctrl + letter:", &pending.hotkey_add),
-        crate::catalog::GenericField::new(
-            "Delete key (yes/no):",
-            if pending.hotkey_delete { "yes" } else { "no" },
-        ),
-    ]);
-    let answer = show_generic(spec);
-    if answer.button != Some(0) {
-        return;
-    }
-    let letter = answer
-        .fields
-        .first()
-        .map(|f| f.trim().to_ascii_uppercase())
-        .unwrap_or_default();
-    if letter.len() != 1
-        || !letter
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic())
-    {
-        message(hwnd, "Customize keys", "Hotkey must be one letter A-Z.");
-        return;
-    }
-    let Some(delete) = answer.fields.get(1).and_then(|f| yes_no(f)) else {
-        message(
-            hwnd,
-            "Customize keys",
-            "Delete key choice must be yes or no.",
-        );
-        return;
-    };
-    pending.hotkey_add = letter;
-    pending.hotkey_delete = delete;
-    if let Ok(mut slot) = OPT_PENDING.lock() {
-        *slot = Some(pending);
-    }
-}
-
-unsafe fn opt_edit_toggle(hwnd: HWND, panel: bool) {
-    let pending = OPT_PENDING.lock().ok().and_then(|p| p.clone());
-    let Some(mut pending) = pending else { return };
-    let (title, body, current) = if panel {
-        (
-            "Download panels",
-            "Show the JDM download panel in browsers when media is found?",
-            pending.download_panel,
-        )
-    } else {
-        (
-            "Browser context menu",
-            "Show JDM menu items in the browser context menu?",
-            pending.context_menu,
-        )
-    };
-    let spec = GenericDialogSpec::new(title, body, &["Save", "Cancel"]).with_fields(vec![
-        crate::catalog::GenericField::new("Enabled (yes/no):", if current { "yes" } else { "no" }),
-    ]);
-    let answer = show_generic(spec);
-    if answer.button != Some(0) {
-        return;
-    }
-    let Some(value) = answer.fields.first().and_then(|f| yes_no(f)) else {
-        message(hwnd, title, "Choice must be yes or no.");
-        return;
-    };
-    if panel {
-        pending.download_panel = value;
-    } else {
-        pending.context_menu = value;
-    }
-    if let Ok(mut slot) = OPT_PENDING.lock() {
-        *slot = Some(pending);
-    }
-}
-
-unsafe fn opt_help(hwnd: HWND) {
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_default();
-    let candidates = [
-        exe_dir.join("jdm.html"),
-        exe_dir.join("help").join("jdm.html"),
-        std::path::PathBuf::from("resources/help/jdm.html"),
-    ];
-    for path in &candidates {
-        if path.exists() {
-            let target = wide(&path.to_string_lossy());
-            let verb = wide("open");
-            let result = ShellExecuteW(
-                hwnd,
-                PCWSTR(verb.as_ptr()),
-                PCWSTR(target.as_ptr()),
-                PCWSTR::null(),
-                PCWSTR::null(),
-                SW_SHOWNORMAL,
-            );
-            if result.0 as isize > 32 {
-                return;
-            }
-        }
-    }
-    message(
-        hwnd,
-        "Help",
-        "JDM help file (jdm.html) was not found beside JDM.exe.",
-    );
 }
 
 unsafe extern "system" fn options_proc(
@@ -1606,52 +1333,91 @@ unsafe extern "system" fn options_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
-        WM_ERASEBKGND => {
-            paint_bg(hwnd, windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _));
-            LRESULT(1)
-        }
-        WM_DRAWITEM => {
-            draw_browser_item(&*(lparam.0 as *const DRAWITEMSTRUCT));
-            LRESULT(1)
+        WM_NOTIFY => {
+            let hdr = &*(lparam.0 as *const NMHDR);
+            if hdr.idFrom == ID_OPT_TAB && hdr.code == TCN_SELCHANGE {
+                let sel = send_msg(hdr.hwndFrom, TCM_GETCURSEL, None, None).0;
+                if let Ok(pages) = OPT_PAGES.lock() {
+                    for (i, raw) in pages.iter().enumerate() {
+                        let page = HWND(*raw as *mut _);
+                        let _ = ShowWindow(page, if i as isize == sel { SW_SHOW } else { SW_HIDE });
+                    }
+                }
+            }
+            LRESULT(0)
         }
         WM_COMMAND => {
             let id = wparam.0 & 0xffff;
             match id {
+                ID_OPT_SITE_ADD => {
+                    // R15: append a login from the three edits.
+                    let host = get_text(opt_ctrl(F_SITE_HOST));
+                    let user = get_text(opt_ctrl(F_SITE_USER));
+                    let pass = get_text(opt_ctrl(F_SITE_PASS));
+                    let login = crate::dialog_logic::SiteLogin {
+                        host: host.trim().to_string(),
+                        username: user.trim().to_string(),
+                        password: pass,
+                    };
+                    if login.host.is_empty() || login.username.is_empty() {
+                        message_error(hwnd, "Sites Logins", "Site and user name are required.");
+                        return LRESULT(0);
+                    }
+                    let list = opt_ctrl(F_SITE_LIST);
+                    if let Ok(mut slot) = OPT_SITE_LOGINS.lock() {
+                        slot.push(login.clone());
+                        let mut line = wide(&format!("{}  —  {}", login.host, login.username));
+                        send_msg(
+                            list,
+                            LB_ADDSTRING,
+                            None,
+                            Some(LPARAM(line.as_mut_ptr() as isize)),
+                        );
+                    }
+                    set_text(opt_ctrl(F_SITE_HOST), "");
+                    set_text(opt_ctrl(F_SITE_USER), "");
+                    set_text(opt_ctrl(F_SITE_PASS), "");
+                }
+                ID_OPT_SITE_DEL => {
+                    let list = opt_ctrl(F_SITE_LIST);
+                    let sel = send_msg(list, LB_GETCURSEL, None, None).0;
+                    if sel >= 0 {
+                        let _ = send_msg(list, LB_DELETESTRING, Some(WPARAM(sel as usize)), None);
+                        if let Ok(mut slot) = OPT_SITE_LOGINS.lock() {
+                            slot.remove(sel as usize);
+                        }
+                    }
+                }
                 ID_OPT_OK => {
+                    // R15: persist the Sites Logins working copy first.
+                    if let (Ok(logins), Ok(store)) = (OPT_SITE_LOGINS.lock(), state().store.lock())
+                    {
+                        let text = crate::dialog_logic::site_logins_to_text(&logins);
+                        let _ = store.set_setting("sites.logins", &text);
+                    }
                     apply_options();
                     let _ = SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
                 }
-                ID_OPT_HELP => opt_help(hwnd),
-                ID_OPT_RESTART => match register_native_host() {
-                    Ok(()) => {
-                        set_text(
-                            opt_ctrl(F_ADV_STATUS),
-                            "Advanced browser integration is enabled",
-                        );
-                        message(
-                            hwnd,
-                            "Browser integration",
-                            "Browser integration was restarted. Chrome, Edge and Firefox host registration is refreshed.",
-                        );
+                ID_OPT_HELP => open_help_file("jdm.html"),
+                ID_OPT_BROWSE_FOLDER => {
+                    let current = get_text(opt_ctrl(F_FOLDER));
+                    if let Some(folder) = super::flow::browse_folder(hwnd, &current) {
+                        set_text(opt_ctrl(F_FOLDER), &folder);
                     }
-                    Err(e) => message(
-                        hwnd,
-                        "Browser integration",
-                        &format!("Restart failed:\n{e}"),
-                    ),
-                },
-                ID_OPT_ADD_BROWSER => opt_add_browser(hwnd),
-                ID_OPT_KEYS => opt_keys(hwnd),
-                ID_OPT_MENU_EDIT => opt_edit_toggle(hwnd, false),
-                ID_OPT_PANEL_EDIT => opt_edit_toggle(hwnd, true),
-                ID_OPT_CLEAR_LOGINS => {
-                    let app = state();
-                    if let Ok(mut map) = app.session_auth.lock() {
-                        map.clear();
-                    }
-                    set_text(opt_ctrl(F_SITE_LOGINS), "No site logins in this session.");
                 }
-                ID_OPT_OPEN_SCHEDULER => show_scheduler(),
+                ID_OPT_DEFAULT_TYPES => {
+                    set_text(opt_ctrl(F_FILE_TYPES), &UiSettings::default().file_types);
+                }
+                ID_OPT_DEFAULT_EXCLUDED => {
+                    set_text(opt_ctrl(F_EXCLUDED), &UiSettings::default().excluded_types);
+                }
+                id if (ID_OPT_CAT_BROWSE0..ID_OPT_CAT_BROWSE0 + 6).contains(&id) => {
+                    let i = id - ID_OPT_CAT_BROWSE0;
+                    let current = get_text(opt_ctrl(F_CAT_FOLDER0 + i));
+                    if let Some(folder) = super::flow::browse_folder(hwnd, &current) {
+                        set_text(opt_ctrl(F_CAT_FOLDER0 + i), &folder);
+                    }
+                }
                 ID_OPT_RESET => {
                     let _ = save_ui_settings(UiSettings::default());
                     save_scheduler(SchedulerSettings::default());
@@ -1663,21 +1429,49 @@ unsafe extern "system" fn options_proc(
                         "Settings were reset to defaults.",
                     );
                 }
-                _ if (ID_OPT_TAB0..ID_OPT_TAB0 + OPT_TABS.len()).contains(&id) => {
-                    select_options_tab(id - ID_OPT_TAB0);
-                }
                 _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
             }
             LRESULT(0)
         }
-        _ => dialog_tail(&OPTIONS_HWND, hwnd, msg, wparam, lparam)
-            .unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam)),
+        WM_CLOSE => {
+            OPTIONS_HWND.store(0, Ordering::Relaxed);
+            let _ = DestroyWindow(hwnd);
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            OPTIONS_HWND.store(0, Ordering::Relaxed);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
 
 // ---------------------------------------------------------------------
-// Scheduler dialog
+// Scheduler window (reference layout: queues list on the left, the
+// selected entry's settings on the right; light surface, own words)
 // ---------------------------------------------------------------------
+
+/// LVM_SETITEMSTATE (LVM_FIRST + 43): imported from the bindings —
+/// the old local 0x1100+43 constant sat in the wrong message range and
+/// the selection call silently did nothing.
+// (imported as LVM_SETITEMSTATE below)
+const ID_SCHED_SAVE: usize = 2001;
+const ID_SCHED_START_NOW: usize = 2002;
+const ID_SCHED_STOP_NOW: usize = 2003;
+const ID_SCHED_HELP: usize = 2004;
+const ID_SCHED_NEW_QUEUE: usize = 2005;
+const ID_SCHED_ENABLED: usize = 2010;
+const ID_SCHED_START: usize = 2011;
+const ID_SCHED_STOP: usize = 2012;
+const ID_SCHED_PARALLEL: usize = 2014;
+const ID_SCHED_SHUTDOWN: usize = 2015;
+const ID_SCHED_DAY0: usize = 2020; // +0..6 Sunday..Saturday
+const ID_SCHED_LIST: usize = 2030;
+const ID_SCHED_TL_ENABLED: usize = 2040;
+const ID_SCHED_TL_KBPS: usize = 2041;
+const ID_SCHED_TL_START: usize = 2042;
+const ID_SCHED_TL_STOP: usize = 2043;
+static SCHED_SEL: AtomicUsize = AtomicUsize::new(0);
 
 pub unsafe fn show_scheduler() {
     register_dialog_class(w!("JDMSchedulerDialog"), Some(scheduler_proc));
@@ -1685,80 +1479,350 @@ pub unsafe fn show_scheduler() {
         &SCHEDULER_HWND,
         w!("JDMSchedulerDialog"),
         w!("Scheduler"),
-        540,
-        430,
+        560,
+        420,
         build_scheduler,
     );
 }
 
+/// Show the controls of the selected entry (0 = main queue, 1 = limits).
+unsafe fn sched_layout(hwnd: HWND) {
+    let sel = SCHED_SEL.load(Ordering::Relaxed);
+    let queue = if sel == 0 { SW_SHOW } else { SW_HIDE };
+    for id in [
+        ID_SCHED_ENABLED,
+        ID_SCHED_START,
+        ID_SCHED_STOP,
+        ID_SCHED_PARALLEL,
+        ID_SCHED_SHUTDOWN,
+    ] {
+        let _ = ShowWindow(dlg_item(hwnd, id), queue);
+    }
+    for i in 0..7 {
+        let _ = ShowWindow(dlg_item(hwnd, ID_SCHED_DAY0 + i), queue);
+    }
+    let limits = if sel == 1 { SW_SHOW } else { SW_HIDE };
+    for id in [
+        ID_SCHED_TL_ENABLED,
+        ID_SCHED_TL_KBPS,
+        ID_SCHED_TL_START,
+        ID_SCHED_TL_STOP,
+    ] {
+        let _ = ShowWindow(dlg_item(hwnd, id), limits);
+    }
+    // Static labels are tagged with the page they belong to.
+    let _ = EnumChildWindows(hwnd, Some(sched_show_label), LPARAM(sel as isize));
+}
+
+unsafe extern "system" fn sched_show_label(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    // Label IDs 2060..2069 belong to the queue page, 2070..2079 to the
+    // limits page.
+    let id = GetWindowLongPtrW(hwnd, GWLP_ID) as usize;
+    let sel = lparam.0 as usize;
+    let page = match id {
+        2060..=2069 => 0,
+        2070..=2079 => 1,
+        _ => return BOOL(1),
+    };
+    let _ = ShowWindow(hwnd, if page == sel { SW_SHOW } else { SW_HIDE });
+    BOOL(1)
+}
+
 unsafe fn build_scheduler(hwnd: HWND) {
     let s = scheduler_settings();
-    check(hwnd, "Enable scheduler", ID_SCHED_ENABLED, 18, 16, 240);
+    let ui = settings();
+    // Left column: icon, "Queues" title, list, New queue / Delete.
+    f9(ctrl(
+        hwnd,
+        w!("STATIC"),
+        "Queues",
+        WINDOW_STYLE(1), // SS_CENTER
+        0,
+        60,
+        16,
+        196,
+        18,
+    ));
+    let list = f9(ctrl(
+        hwnd,
+        w!("SysListView32"),
+        "",
+        WINDOW_STYLE(LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOCOLUMNHEADER)
+            | WS_TABSTOP
+            | WS_BORDER,
+        ID_SCHED_LIST,
+        14,
+        44,
+        248,
+        284,
+    ));
+    let _ = windows::Win32::UI::Controls::SetWindowTheme(list, w!("Explorer"), PCWSTR::null());
+    send_msg(
+        list,
+        LVM_SETEXTENDEDLISTVIEWSTYLE,
+        None,
+        Some(LPARAM(LVS_EX_FULLROWSELECT as isize)),
+    );
+    let mut text = wide("");
+    let col = LVCOLUMNW {
+        mask: LVCF_WIDTH,
+        cx: 240,
+        pszText: windows::core::PWSTR(text.as_mut_ptr()),
+        ..Default::default()
+    };
+    send_msg(
+        list,
+        LVM_INSERTCOLUMNW,
+        Some(WPARAM(0)),
+        Some(LPARAM(&col as *const _ as isize)),
+    );
+    for (i, name) in ["Main download queue", "Download limits"]
+        .iter()
+        .enumerate()
+    {
+        let mut t = wide(name);
+        let lv = LVITEMW {
+            mask: LVIF_TEXT,
+            iItem: i as i32,
+            pszText: windows::core::PWSTR(t.as_mut_ptr()),
+            ..Default::default()
+        };
+        send_msg(
+            list,
+            LVM_INSERTITEMW,
+            None,
+            Some(LPARAM(&lv as *const _ as isize)),
+        );
+    }
+    let _ = send_msg(
+        list,
+        LVM_SETITEMSTATE,
+        Some(WPARAM(0)),
+        Some(LPARAM(&LVITEMW {
+            stateMask: windows::Win32::UI::Controls::LIST_VIEW_ITEM_STATE_FLAGS(0x2),
+            state: windows::Win32::UI::Controls::LIST_VIEW_ITEM_STATE_FLAGS(0x2),
+            ..Default::default()
+        } as *const _ as isize)),
+    );
+    f9(button(hwnd, "New queue", ID_SCHED_NEW_QUEUE, 14, 338, 100));
+    let delete = f9(button(hwnd, "Delete", 2006, 120, 338, 100));
+    let _ = EnableWindow(delete, false);
+    // Right pane, page 0: main queue schedule.
+    let page_label = |id: usize, text: &str, x: i32, y: i32, w: i32| {
+        f9(ctrl(
+            hwnd,
+            w!("STATIC"),
+            text,
+            WINDOW_STYLE(0),
+            id,
+            x,
+            y,
+            w,
+            18,
+        ))
+    };
+    f9(check(
+        hwnd,
+        "Start the main queue automatically",
+        ID_SCHED_ENABLED,
+        288,
+        20,
+        250,
+    ));
     set_check(dlg_item(hwnd, ID_SCHED_ENABLED), s.enabled);
-    label(hwnd, "Start queue at (HH:MM, 24-hour):", 18, 56, 280);
-    edit(
+    page_label(2060, "Start at (HH:MM, 24-hour):", 288, 54, 178);
+    f9(edit(
         hwnd,
         &format_time_hhmm(s.start_minute),
         ID_SCHED_START,
-        310,
-        52,
-        80,
-    );
-    label(hwnd, "Stop queue at (HH:MM):", 18, 92, 280);
-    edit(
+        470,
+        50,
+        62,
+    ));
+    page_label(2061, "Stop at (HH:MM, empty = never):", 288, 84, 178);
+    f9(edit(
         hwnd,
         &s.stop_minute.map(format_time_hhmm).unwrap_or_default(),
         ID_SCHED_STOP,
-        310,
-        88,
+        470,
         80,
-    );
-    check(hwnd, "No stop time", ID_SCHED_NO_STOP, 404, 90, 120);
-    set_check(dlg_item(hwnd, ID_SCHED_NO_STOP), s.stop_minute.is_none());
-    label(hwnd, "Run on these days:", 18, 132, 240);
+        62,
+    ));
+    page_label(2062, "Run on these days:", 288, 118, 200);
     for (i, day) in ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
         .iter()
         .enumerate()
     {
-        let c = check(hwnd, day, ID_SCHED_DAY0 + i, 18 + i as i32 * 70, 158, 66);
+        let c = f9(check(
+            hwnd,
+            day,
+            ID_SCHED_DAY0 + i,
+            288 + (i % 4) as i32 * 60,
+            142 + (i / 4) as i32 * 24,
+            56,
+        ));
         set_check(c, s.days_mask & (1u8 << i) != 0);
     }
-    label(hwnd, "Max parallel downloads:", 18, 200, 280);
-    edit(
+    page_label(2063, "Maximum parallel downloads:", 288, 204, 200);
+    f9(edit(
         hwnd,
         &s.max_parallel.to_string(),
         ID_SCHED_PARALLEL,
-        310,
-        196,
-        70,
-    );
-    check(
+        470,
+        200,
+        60,
+    ));
+    f9(check(
         hwnd,
-        "Shut down PC after queue finishes",
+        "Shut down the computer when the queue finishes",
         ID_SCHED_SHUTDOWN,
-        18,
+        288,
         240,
-        360,
-    );
+        250,
+    ));
     set_check(dlg_item(hwnd, ID_SCHED_SHUTDOWN), s.shutdown_after_queue);
-    label_h(
+    f9(ctrl(
         hwnd,
-        "(Saved now; shutdown will ask first with a cancellable countdown — a later phase. JDM never powers off silently.)",
-        18,
-        268,
-        500,
+        w!("STATIC"),
+        "(Shutdown always asks first with a countdown that can be cancelled.)",
+        WINDOW_STYLE(0),
+        2064,
+        300,
+        264,
+        234,
         36,
-    );
-    label_h(
+    ));
+    // Right pane, page 1: download limits.
+    f9(check(
         hwnd,
-        "When the start time arrives, paused/queued downloads resume (up to the parallel limit). At the stop time, running downloads pause.",
-        18,
-        306,
-        500,
-        44,
-    );
-    button(hwnd, "Save", ID_SCHED_SAVE, 330, 356, 90);
-    button(hwnd, "Cancel", ID_SCHED_CANCEL, 430, 356, 90);
+        "Limit the download speed in a time window",
+        ID_SCHED_TL_ENABLED,
+        288,
+        20,
+        250,
+    ));
+    set_check(dlg_item(hwnd, ID_SCHED_TL_ENABLED), ui.timed_limit_enabled);
+    page_label(2070, "Download no faster than (KB/sec):", 288, 54, 178);
+    f9(edit(
+        hwnd,
+        &ui.timed_limit_kbps.to_string(),
+        ID_SCHED_TL_KBPS,
+        470,
+        50,
+        62,
+    ));
+    page_label(2071, "From (HH:MM):", 288, 84, 120);
+    f9(edit(
+        hwnd,
+        &format_time_hhmm(ui.timed_limit_start),
+        ID_SCHED_TL_START,
+        470,
+        80,
+        62,
+    ));
+    page_label(2072, "To (HH:MM):", 288, 114, 120);
+    f9(edit(
+        hwnd,
+        &format_time_hhmm(ui.timed_limit_stop),
+        ID_SCHED_TL_STOP,
+        470,
+        110,
+        62,
+    ));
+    // Bottom buttons.
+    f9(button(hwnd, "Start now", ID_SCHED_START_NOW, 284, 372, 100));
+    f9(button(hwnd, "Stop", ID_SCHED_STOP_NOW, 392, 372, 70));
+    f9(button(hwnd, "Help", ID_SCHED_HELP, 470, 372, 60));
+    let apply = f9(ctrl(
+        hwnd,
+        w!("BUTTON"),
+        "Apply",
+        WINDOW_STYLE(BS_DEFPUSHBUTTON as u32) | WS_TABSTOP,
+        ID_SCHED_SAVE,
+        284,
+        346,
+        100,
+        22,
+    ));
+    let _ = apply;
+    SCHED_SEL.store(0, Ordering::Relaxed);
+    sched_layout(hwnd);
+}
+
+/// Apply the visible page; returns false (with a message shown) when
+/// the input is invalid.
+unsafe fn sched_apply(hwnd: HWND) -> bool {
+    match SCHED_SEL.load(Ordering::Relaxed) {
+        1 => {
+            let start = parse_time_hhmm(&get_text(dlg_item(hwnd, ID_SCHED_TL_START)));
+            let stop = parse_time_hhmm(&get_text(dlg_item(hwnd, ID_SCHED_TL_STOP)));
+            if start.is_none() || stop.is_none() {
+                message(
+                    hwnd,
+                    "Scheduler",
+                    "Times must look like HH:MM (24-hour), for example 02:30.",
+                );
+                return false;
+            }
+            let enabled = get_check(dlg_item(hwnd, ID_SCHED_TL_ENABLED));
+            let kbps = get_text(dlg_item(hwnd, ID_SCHED_TL_KBPS))
+                .parse()
+                .unwrap_or(256);
+            update_settings(|s| {
+                s.timed_limit_enabled = enabled;
+                s.timed_limit_start = start.unwrap_or(0);
+                s.timed_limit_stop = stop.unwrap_or(0);
+                s.timed_limit_kbps = kbps;
+            });
+            true
+        }
+        _ => {
+            let start = parse_time_hhmm(&get_text(dlg_item(hwnd, ID_SCHED_START)));
+            let stop_text = get_text(dlg_item(hwnd, ID_SCHED_STOP));
+            let stop = if stop_text.trim().is_empty() {
+                Some(None)
+            } else {
+                parse_time_hhmm(&stop_text).map(Some)
+            };
+            let mut days = 0u8;
+            for i in 0..7 {
+                if get_check(dlg_item(hwnd, ID_SCHED_DAY0 + i)) {
+                    days |= 1u8 << i;
+                }
+            }
+            let enabled = get_check(dlg_item(hwnd, ID_SCHED_ENABLED));
+            if start.is_none() || stop.is_none() {
+                message(
+                    hwnd,
+                    "Scheduler",
+                    "Times must look like HH:MM (24-hour), for example 02:30.",
+                );
+                return false;
+            }
+            if enabled && days == 0 {
+                message(
+                    hwnd,
+                    "Scheduler",
+                    "Pick at least one day, or turn the scheduler off.",
+                );
+                return false;
+            }
+            save_scheduler(
+                SchedulerSettings {
+                    enabled,
+                    start_minute: start.unwrap_or(0),
+                    stop_minute: stop.flatten(),
+                    days_mask: days,
+                    max_parallel: get_text(dlg_item(hwnd, ID_SCHED_PARALLEL))
+                        .parse()
+                        .unwrap_or(3),
+                    shutdown_after_queue: get_check(dlg_item(hwnd, ID_SCHED_SHUTDOWN)),
+                }
+                .sanitized(),
+            );
+            true
+        }
+    }
 }
 
 unsafe extern "system" fn scheduler_proc(
@@ -1767,80 +1831,154 @@ unsafe extern "system" fn scheduler_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if msg == WM_COMMAND {
-        match wparam.0 & 0xffff {
-            ID_SCHED_SAVE => {
-                let start = parse_time_hhmm(&get_text(dlg_item(hwnd, ID_SCHED_START)));
-                let no_stop = get_check(dlg_item(hwnd, ID_SCHED_NO_STOP));
-                let stop = if no_stop {
-                    None
-                } else {
-                    parse_time_hhmm(&get_text(dlg_item(hwnd, ID_SCHED_STOP)))
-                };
-                let mut days = 0u8;
-                for i in 0..7 {
-                    if get_check(dlg_item(hwnd, ID_SCHED_DAY0 + i)) {
-                        days |= 1u8 << i;
-                    }
-                }
-                let enabled = get_check(dlg_item(hwnd, ID_SCHED_ENABLED));
-                if start.is_none() || (!no_stop && stop.is_none()) {
-                    message(
-                        hwnd,
-                        "Scheduler",
-                        "Times must look like HH:MM (24-hour), for example 02:30.",
-                    );
-                    return LRESULT(0);
-                }
-                if enabled && days == 0 {
-                    message(
-                        hwnd,
-                        "Scheduler",
-                        "Pick at least one day, or turn the scheduler off.",
-                    );
-                    return LRESULT(0);
-                }
-                save_scheduler(
-                    SchedulerSettings {
-                        enabled,
-                        start_minute: start.unwrap_or(0),
-                        stop_minute: stop,
-                        days_mask: days,
-                        max_parallel: get_text(dlg_item(hwnd, ID_SCHED_PARALLEL))
-                            .parse()
-                            .unwrap_or(3),
-                        shutdown_after_queue: get_check(dlg_item(hwnd, ID_SCHED_SHUTDOWN)),
-                    }
-                    .sanitized(),
-                );
-                let _ = SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
-            }
-            ID_SCHED_CANCEL => {
-                let _ = SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
-            }
-            _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
+    match msg {
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let _ = DrawIconEx(hdc, 26, 12, super::app_icon(), 32, 32, 0, None, DI_NORMAL);
+            let pen = CreatePen(PS_SOLID, 1, COLORREF(0xADADAD));
+            let old = SelectObject(hdc, pen);
+            let _ = MoveToEx(hdc, 272, 12, None);
+            let _ = LineTo(hdc, 272, 364);
+            let _ = SelectObject(hdc, old);
+            let _ = DeleteObject(pen);
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
         }
-        return LRESULT(0);
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => DefWindowProcW(hwnd, msg, wparam, lparam),
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+            let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
+            let _ = SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, COLORREF(0));
+            LRESULT(GetSysColorBrush(COLOR_BTNFACE).0 as isize)
+        }
+        WM_NOTIFY => {
+            let hdr = &*(lparam.0 as *const NMHDR);
+            if hdr.idFrom == ID_SCHED_LIST {
+                let list = dlg_item(hwnd, ID_SCHED_LIST);
+                let sel = send_msg(
+                    list,
+                    LVM_GETNEXTITEM,
+                    Some(WPARAM(u32::MAX as usize)),
+                    Some(LPARAM(LVNI_SELECTED as isize)),
+                )
+                .0 as usize;
+                if sel != u32::MAX as usize {
+                    SCHED_SEL.store(sel, Ordering::Relaxed);
+                    sched_layout(hwnd);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_COMMAND => {
+            match wparam.0 & 0xffff {
+                ID_SCHED_SAVE => {
+                    sched_apply(hwnd);
+                }
+                ID_SCHED_START_NOW => {
+                    let _ = sched_apply(hwnd);
+                    super::on_command(MAIN_HWND(), super::ID_RESUME_ALL);
+                }
+                ID_SCHED_STOP_NOW => super::on_command(MAIN_HWND(), super::ID_STOP_QUEUE),
+                ID_SCHED_HELP => open_help_file("scheduler.html"),
+                ID_SCHED_NEW_QUEUE => super::on_command(MAIN_HWND(), super::ID_NEW_QUEUE),
+                _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE | WM_DESTROY => {
+            SCHEDULER_HWND.store(0, Ordering::Relaxed);
+            if msg == WM_CLOSE {
+                let _ = DestroyWindow(hwnd);
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
-    dialog_tail(&SCHEDULER_HWND, hwnd, msg, wparam, lparam)
-        .unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
 // ---------------------------------------------------------------------
-// Registration dialog (our own flow; format check only in this unit)
+// Registration and About dialogs (reference layout; light surface,
+// system UI font, our own words)
 // ---------------------------------------------------------------------
 
-pub unsafe fn show_registration() {
-    register_dialog_class(w!("JDMRegistrationDialog"), Some(registration_proc));
-    show_single(
-        &REGISTRATION_HWND,
-        w!("JDMRegistrationDialog"),
-        w!("Registration"),
-        480,
-        400,
-        build_registration,
+const ID_REG_OK: usize = 3001;
+const ID_REG_CLOSE: usize = 3002;
+const ID_REG_FIRST: usize = 3010;
+const ID_REG_LAST: usize = 3011;
+const ID_REG_EMAIL: usize = 3012;
+const ID_REG_SERIAL: usize = 3013;
+const ID_REG_HOW: usize = 3015;
+const ID_REG_WHAT: usize = 3016;
+static ABOUT_TITLE_FONT: AtomicUsize = AtomicUsize::new(0);
+
+/// Larger bold font for the About title (system UI font, bold, 15pt).
+unsafe fn about_title_font() -> HFONT {
+    let raw = ABOUT_TITLE_FONT.load(Ordering::Relaxed);
+    if raw != 0 {
+        return HFONT(raw as *mut _);
+    }
+    let mut lf = LOGFONTW::default();
+    let got = GetObjectW(
+        super::ui_font(),
+        std::mem::size_of::<LOGFONTW>() as i32,
+        Some(&mut lf as *mut _ as *mut core::ffi::c_void),
+    );
+    if got == 0 {
+        lf = LOGFONTW {
+            lfHeight: -20,
+            lfWeight: FW_BOLD.0 as i32,
+            lfCharSet: DEFAULT_CHARSET,
+            ..Default::default()
+        };
+        let face: Vec<u16> = "Segoe UI".encode_utf16().collect();
+        for (i, c) in face.iter().enumerate() {
+            lf.lfFaceName[i] = *c;
+        }
+    } else {
+        lf.lfHeight = -20;
+        lf.lfWeight = FW_BOLD.0 as i32;
+    }
+    let font = CreateFontIndirectW(&lf);
+    ABOUT_TITLE_FONT.store(font.0 as usize, Ordering::Relaxed);
+    font
+}
+
+/// Light-dialog colour handling: edits/lists keep their own colours,
+/// links are blue, everything else is black on the dialog face.
+unsafe fn light_color(
+    _hwnd: HWND,
+    _msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    links: &[usize],
+) -> LRESULT {
+    let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
+    let child = HWND(lparam.0 as *mut _);
+    let id = GetWindowLongPtrW(child, GWLP_ID) as usize;
+    let _ = SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(
+        hdc,
+        COLORREF(if links.contains(&id) { 0x0000FF } else { 0 }),
+    );
+    let bg = GetSysColorBrush(COLOR_BTNFACE);
+    LRESULT(bg.0 as isize)
+}
+
+unsafe fn open_url(url: &str) {
+    let w = wide(url);
+    let _ = ShellExecuteW(
+        MAIN_HWND(),
+        w!("open"),
+        PCWSTR(w.as_ptr()),
+        PCWSTR::null(),
+        PCWSTR::null(),
+        SW_SHOWNORMAL,
     );
 }
+
+/// The licensing design document of the project (how serials work).
+const LICENSING_DOC_URL: &str = "https://github.com/jubayerhossaingalaxy/jdm-download-manager/blob/main/docs/jdm-licensing-design.md";
 
 unsafe fn registration_status_text() -> String {
     let app = state();
@@ -1851,28 +1989,47 @@ unsafe fn registration_status_text() -> String {
             .ok()
             .flatten()
             .unwrap_or_default();
-        Some(format!("{first} {last}").trim().to_string())
+        let email = store
+            .get_setting("reg.email")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        Some(if email.is_empty() {
+            format!("{first} {last}").trim().to_string()
+        } else {
+            format!("{} {}\n{email}", first.trim(), last.trim())
+        })
     });
     match name {
-        Some(n) if !n.is_empty() => format!("Registered to: {n}"),
-        _ => "Status: Trial (not registered yet)".to_string(),
+        Some(n) if !n.is_empty() => n,
+        _ => "Unregistered version".to_string(),
     }
 }
 
+pub unsafe fn show_registration() {
+    register_dialog_class(w!("JDMRegistrationDialog"), Some(registration_proc));
+    show_single(
+        &REGISTRATION_HWND,
+        w!("JDMRegistrationDialog"),
+        w!("Jubayer Download Manager Registration"),
+        373,
+        247,
+        build_registration,
+    );
+}
+
 unsafe fn build_registration(hwnd: HWND) {
-    // Status label carries an ID so it can refresh after registering.
-    let status = ctrl(
+    f9(ctrl(
         hwnd,
         w!("STATIC"),
-        "",
-        WINDOW_STYLE(0),
-        ID_REG_STATUS,
-        18,
-        14,
-        440,
+        "Enter your registration details in the fields below and press OK.",
+        WINDOW_STYLE(1), // SS_CENTER
+        0,
         20,
-    );
-    set_text(status, &registration_status_text());
+        14,
+        317,
+        32,
+    ));
     let app = state();
     let saved = |key: &str| {
         app.store
@@ -1882,26 +2039,80 @@ unsafe fn build_registration(hwnd: HWND) {
             .unwrap_or_default()
     };
     let rows = [
-        ("First name:", ID_REG_FIRST, saved("reg.first_name")),
-        ("Last name:", ID_REG_LAST, saved("reg.last_name")),
-        ("Email:", ID_REG_EMAIL, saved("reg.email")),
-        ("Serial key:", ID_REG_SERIAL, String::new()),
+        ("First Name", ID_REG_FIRST, saved("reg.first_name")),
+        ("Last name", ID_REG_LAST, saved("reg.last_name")),
+        ("Email", ID_REG_EMAIL, saved("reg.email")),
+        ("Serial number", ID_REG_SERIAL, String::new()),
     ];
     for (i, (text, id, value)) in rows.iter().enumerate() {
-        let y = 56 + i as i32 * 44;
-        label(hwnd, text, 18, y + 3, 110);
-        edit(hwnd, value, *id, 134, y, 320);
+        let y = 72 + i as i32 * 25;
+        f9(ctrl(
+            hwnd,
+            w!("STATIC"),
+            text,
+            WINDOW_STYLE(2), // SS_RIGHT
+            0,
+            40,
+            y + 3,
+            82,
+            18,
+        ));
+        f9(ctrl(
+            hwnd,
+            w!("EDIT"),
+            value,
+            WS_BORDER | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+            *id,
+            130,
+            y,
+            219,
+            22,
+        ));
     }
-    label_h(
+    f9(ctrl(
         hwnd,
-        "Serial format: XXXX-XXXX-XXXX-XXXX. The full key is never stored.",
-        18,
-        238,
-        440,
-        36,
-    );
-    button(hwnd, "Register", ID_REG_REGISTER, 268, 318, 100);
-    button(hwnd, "Close", ID_REG_CLOSE, 378, 318, 84);
+        w!("STATIC"),
+        "What is a serial number?",
+        WINDOW_STYLE(2), // SS_RIGHT
+        ID_REG_WHAT,
+        150,
+        168,
+        199,
+        16,
+    ));
+    f9(ctrl(
+        hwnd,
+        w!("BUTTON"),
+        "OK",
+        WINDOW_STYLE(BS_DEFPUSHBUTTON as u32) | WS_TABSTOP,
+        ID_REG_OK,
+        14,
+        194,
+        99,
+        21,
+    ));
+    f9(ctrl(
+        hwnd,
+        w!("BUTTON"),
+        "How to License",
+        WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP,
+        ID_REG_HOW,
+        122,
+        194,
+        127,
+        21,
+    ));
+    f9(ctrl(
+        hwnd,
+        w!("BUTTON"),
+        "Cancel",
+        WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP,
+        ID_REG_CLOSE,
+        258,
+        194,
+        97,
+        21,
+    ));
 }
 
 unsafe extern "system" fn registration_proc(
@@ -1910,78 +2121,415 @@ unsafe extern "system" fn registration_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if msg == WM_COMMAND {
-        match wparam.0 & 0xffff {
-            ID_REG_REGISTER => {
-                let form = RegistrationForm {
-                    first_name: get_text(dlg_item(hwnd, ID_REG_FIRST)),
-                    last_name: get_text(dlg_item(hwnd, ID_REG_LAST)),
-                    email: get_text(dlg_item(hwnd, ID_REG_EMAIL)),
-                    serial: get_text(dlg_item(hwnd, ID_REG_SERIAL)),
-                };
-                let problems = form.validate();
-                if !problems.is_empty() {
-                    message(hwnd, "Registration", &problems.join("\n"));
-                    return LRESULT(0);
-                }
-                let app = state();
-                if let Ok(store) = app.store.lock() {
-                    let _ = store.set_setting("reg.first_name", form.first_name.trim());
-                    let _ = store.set_setting("reg.last_name", form.last_name.trim());
-                    let _ = store.set_setting("reg.email", form.email.trim());
-                    // Fingerprint only — never the serial itself.
-                    let _ = store.set_setting("reg.serial_fingerprint", &form.serial_fingerprint());
-                }
-                set_text(dlg_item(hwnd, ID_REG_STATUS), &registration_status_text());
-                set_text(dlg_item(hwnd, ID_REG_SERIAL), "");
-                message(
-                    hwnd,
-                    "Registration",
-                    "Registration details saved.\n\nNote: this build checks the key format only; verification against JDM's own licensing algorithm arrives with the licensing unit.",
-                );
-            }
-            ID_REG_CLOSE => {
-                let _ = SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
-            }
-            _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
+    match msg {
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let brush = CreateSolidBrush(COLORREF(0xADADAD));
+            let _ = FrameRect(
+                hdc,
+                &RECT {
+                    left: 28,
+                    top: 56,
+                    right: 344,
+                    bottom: 184,
+                },
+                brush,
+            );
+            let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(brush.0));
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
         }
-        return LRESULT(0);
+        WM_CTLCOLORSTATIC => light_color(hwnd, msg, wparam, lparam, &[ID_REG_WHAT]),
+        WM_LBUTTONUP => {
+            // Clicking the "What is a serial number?" link opens the
+            // licensing document.
+            let link = dlg_item(hwnd, ID_REG_WHAT);
+            let mut rc = RECT::default();
+            let _ = GetWindowRect(link, &mut rc);
+            let mut pt = POINT {
+                x: (lparam.0 & 0xffff) as i16 as i32,
+                y: ((lparam.0 >> 16) & 0xffff) as i16 as i32,
+            };
+            let _ = ClientToScreen(hwnd, &mut pt);
+            if pt.x >= rc.left && pt.x <= rc.right && pt.y >= rc.top && pt.y <= rc.bottom {
+                open_url(LICENSING_DOC_URL);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_COMMAND => {
+            match wparam.0 & 0xffff {
+                ID_REG_OK => {
+                    let form = RegistrationForm {
+                        first_name: get_text(dlg_item(hwnd, ID_REG_FIRST)),
+                        last_name: get_text(dlg_item(hwnd, ID_REG_LAST)),
+                        email: get_text(dlg_item(hwnd, ID_REG_EMAIL)),
+                        serial: get_text(dlg_item(hwnd, ID_REG_SERIAL)),
+                    };
+                    let problems = form.validate();
+                    if !problems.is_empty() {
+                        // R7 (BUG-FN-15): validation failures get the
+                        // error icon.
+                        message_error(hwnd, "Registration", &problems.join("\n"));
+                        return LRESULT(0);
+                    }
+                    // R7 (BUG-FN-12): verify with JDM's own licensing
+                    // algorithm when the app was built with the secret
+                    // in the environment (compile-time; never committed
+                    // to the repo and never printed). Without the
+                    // secret this build keeps the honest format-only
+                    // check and says so.
+                    let secret: Option<&'static str> = option_env!("JDM_LICENSE_SECRET");
+                    let verified: Result<Option<String>, String> = match secret {
+                        Some(secret) => {
+                            let registration = jdm_license::Registration {
+                                first_name: form.first_name.trim().to_string(),
+                                last_name: form.last_name.trim().to_string(),
+                                email: form.email.trim().to_string(),
+                            };
+                            let now = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_secs() as i64)
+                                .unwrap_or(0);
+                            match jdm_license::verify_serial(
+                                secret.as_bytes(),
+                                &registration,
+                                form.serial.trim(),
+                                now,
+                            ) {
+                                Ok(info) => {
+                                    let detail = match info.expiry_unix {
+                                        Some(unix) => format!(
+                                            "Edition: {:?}. The key expires on {} (UTC).",
+                                            info.edition,
+                                            jdm_core::format_unix_dt(unix)
+                                        ),
+                                        None => format!("Edition: {:?}. No expiry.", info.edition),
+                                    };
+                                    Ok(Some(detail))
+                                }
+                                Err(e) => Err(match e {
+                                    jdm_license::LicenseError::MalformedSerial => {
+                                        "The serial key is malformed.".to_string()
+                                    }
+                                    jdm_license::LicenseError::SerialMismatch => {
+                                        "This serial key does not match this name and email. Check for typos.".to_string()
+                                    }
+                                    jdm_license::LicenseError::UnsupportedVersion => {
+                                        "This serial key version is not supported by this build.".to_string()
+                                    }
+                                    jdm_license::LicenseError::Expired { .. } => {
+                                        "This serial key has expired.".to_string()
+                                    }
+                                    _ => "The registration data is not valid.".to_string(),
+                                }),
+                            }
+                        }
+                        None => Ok(None),
+                    };
+                    let detail = match verified {
+                        Ok(detail) => detail,
+                        Err(text) => {
+                            message_error(MAIN_HWND(), "Registration", &text);
+                            return LRESULT(0);
+                        }
+                    };
+                    let app = state();
+                    if let Ok(store) = app.store.lock() {
+                        let _ = store.set_setting("reg.first_name", form.first_name.trim());
+                        let _ = store.set_setting("reg.last_name", form.last_name.trim());
+                        let _ = store.set_setting("reg.email", form.email.trim());
+                        // Fingerprint only — never the serial itself.
+                        let _ =
+                            store.set_setting("reg.serial_fingerprint", &form.serial_fingerprint());
+                        let _ = store
+                            .set_setting("reg.verified", if detail.is_some() { "1" } else { "0" });
+                    }
+                    set_text(dlg_item(hwnd, ID_REG_SERIAL), "");
+                    let _ = SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                    // R6 (BUG-UI-07): the dialog is destroyed by the
+                    // WM_CLOSE above — parent the box to the main
+                    // window, not to the dead handle.
+                    let text = match detail {
+                        Some(detail) => format!(
+                            "Thank you for registering Jubayer Download Manager.\n\n{detail}"
+                        ),
+                        None => "Thank you for registering Jubayer Download Manager.\n\nThis build checks the key format only; it was built without the verification secret (JDM_LICENSE_SECRET), so the key could not be checked against JDM's own licensing algorithm.".to_string(),
+                    };
+                    message(MAIN_HWND(), "Registration", &text);
+                }
+                ID_REG_HOW => open_url(LICENSING_DOC_URL),
+                ID_REG_CLOSE => {
+                    let _ = SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+                _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE | WM_DESTROY => {
+            REGISTRATION_HWND.store(0, Ordering::Relaxed);
+            if msg == WM_CLOSE {
+                let _ = DestroyWindow(hwnd);
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
-    dialog_tail(&REGISTRATION_HWND, hwnd, msg, wparam, lparam)
-        .unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+// ---------------------------------------------------------------------
+// Quick Update dialog (own words): points at the project's releases
+// page; JDM has no update server of its own.
+// ---------------------------------------------------------------------
+
+const ID_QUICK_GO: usize = 6001;
+const ID_QUICK_CANCEL: usize = 6002;
+static QUICK_HWND: AtomicUsize = AtomicUsize::new(0);
+
+pub unsafe fn show_quick_update() {
+    register_dialog_class(w!("JDMQuickUpdate"), Some(quick_proc));
+    show_single(
+        &QUICK_HWND,
+        w!("JDMQuickUpdate"),
+        w!("JDM Quick Update"),
+        340,
+        150,
+        build_quick_update,
+    );
+}
+
+unsafe fn build_quick_update(hwnd: HWND) {
+    f9(ctrl(
+        hwnd,
+        w!("STATIC"),
+        "JDM publishes new versions on the project's releases page. Press Update to open that page in your browser, then download and install the newest version.",
+        WINDOW_STYLE(0),
+        0,
+        16,
+        12,
+        300,
+        52,
+    ));
+    f9(ctrl(
+        hwnd,
+        w!("BUTTON"),
+        "Update",
+        WINDOW_STYLE(BS_DEFPUSHBUTTON as u32) | WS_TABSTOP,
+        ID_QUICK_GO,
+        16,
+        74,
+        90,
+        22,
+    ));
+    f9(ctrl(
+        hwnd,
+        w!("BUTTON"),
+        "Cancel",
+        WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP,
+        ID_QUICK_CANCEL,
+        116,
+        74,
+        90,
+        22,
+    ));
+}
+
+unsafe extern "system" fn quick_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_CTLCOLORSTATIC => light_color(hwnd, msg, wparam, lparam, &[]),
+        WM_COMMAND => {
+            match wparam.0 & 0xffff {
+                ID_QUICK_GO => {
+                    open_url(&format!("{HOMEPAGE_URL}/releases"));
+                    let _ = SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+                ID_QUICK_CANCEL => {
+                    let _ = SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+                _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE | WM_DESTROY => {
+            QUICK_HWND.store(0, Ordering::Relaxed);
+            if msg == WM_CLOSE {
+                let _ = DestroyWindow(hwnd);
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
 }
 
 // ---------------------------------------------------------------------
 // About dialog
 // ---------------------------------------------------------------------
 
+const ID_ABOUT_CLOSE: usize = 4001;
+const ID_ABOUT_REG: usize = 4002;
+const ID_ABOUT_CHECK: usize = 4003;
+const ID_ABOUT_LICENSED: usize = 4004;
+const ID_ABOUT_NOTICE: usize = 4005;
+const ID_ABOUT_HOME: usize = 4006;
+const ID_ABOUT_SUPPORT: usize = 4007;
+const ID_ABOUT_HOW: usize = 4008;
+const ID_ABOUT_TITLE: usize = 4009;
+
 pub unsafe fn show_about() {
     register_dialog_class(w!("JDMAboutDialog"), Some(about_proc));
     show_single(
         &ABOUT_HWND,
         w!("JDMAboutDialog"),
-        w!("About JDM"),
-        460,
-        360,
+        w!("About Jubayer Download Manager"),
+        390,
+        441,
         build_about,
     );
 }
 
 unsafe fn build_about(hwnd: HWND) {
-    label(hwnd, "Jubayer Download Manager", 24, 22, 400);
-    label(hwnd, &format!("Version {}", jdm_core::VERSION), 24, 52, 400);
-    label(hwnd, "Developed by Jubayer Hossain", 24, 82, 400);
-    label_h(
+    let title = f9(ctrl(
         hwnd,
-        "Clean-room native download manager for Windows.\nRust + Win32 / Direct2D. Segmented download,\nresume, scheduler, tray, dark mode.",
-        24,
-        122,
-        410,
-        60,
+        w!("STATIC"),
+        "Jubayer Download Manager",
+        WINDOW_STYLE(1), // SS_CENTER
+        ID_ABOUT_TITLE,
+        90,
+        10,
+        264,
+        32,
+    ));
+    let _ = send_msg(
+        title,
+        WM_SETFONT,
+        Some(WPARAM(about_title_font().0 as usize)),
+        Some(LPARAM(1)),
     );
-    label(hwnd, &registration_status_text(), 24, 206, 410);
-    button(hwnd, "Registration...", ID_ABOUT_REG, 24, 282, 150);
-    button(hwnd, "OK", ID_ABOUT_OK, 356, 282, 84);
+    let registered = registration_status_text() != "Unregistered version";
+    f9(ctrl(
+        hwnd,
+        w!("STATIC"),
+        &format!(
+            "Version: {}{}",
+            jdm_core::VERSION,
+            if registered { "" } else { " Trial" }
+        ),
+        WINDOW_STYLE(1),
+        0,
+        90,
+        44,
+        264,
+        18,
+    ));
+    f9(ctrl(
+        hwnd,
+        w!("BUTTON"),
+        "Check for Update",
+        WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP,
+        ID_ABOUT_CHECK,
+        132,
+        74,
+        147,
+        22,
+    ));
+    f9(label(hwnd, "This product is licensed to:", 28, 104, 300));
+    let licensed = f9(ctrl(
+        hwnd,
+        w!("EDIT"),
+        &registration_status_text(),
+        WS_BORDER | WINDOW_STYLE(ES_MULTILINE as u32 | ES_READONLY as u32),
+        ID_ABOUT_LICENSED,
+        13,
+        122,
+        348,
+        74,
+    ));
+    let _ = licensed;
+    f9(ctrl(
+        hwnd,
+        w!("BUTTON"),
+        "How to License",
+        WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP,
+        ID_ABOUT_HOW,
+        178,
+        204,
+        94,
+        22,
+    ));
+    f9(ctrl(
+        hwnd,
+        w!("BUTTON"),
+        "Registration",
+        WINDOW_STYLE(BS_DEFPUSHBUTTON as u32) | WS_TABSTOP,
+        ID_ABOUT_REG,
+        273,
+        204,
+        100,
+        22,
+    ));
+    f9(ctrl(
+        hwnd,
+        w!("EDIT"),
+        "This program is protected by copyright law and international treaties. \
+Copying or distributing it, or any part of it, without permission may lead to \
+civil and criminal penalties, and offenders will be prosecuted to the maximum \
+extent allowed by law.",
+        WS_BORDER
+            | WS_VSCROLL
+            | WINDOW_STYLE(ES_MULTILINE as u32 | ES_READONLY as u32 | ES_AUTOVSCROLL as u32),
+        ID_ABOUT_NOTICE,
+        13,
+        234,
+        348,
+        76,
+    ));
+    f9(label(hwnd, "Home Site:", 13, 320, 120));
+    f9(ctrl(
+        hwnd,
+        w!("STATIC"),
+        HOMEPAGE_URL,
+        WINDOW_STYLE(0),
+        ID_ABOUT_HOME,
+        140,
+        320,
+        221,
+        16,
+    ));
+    f9(label(hwnd, "Support Team:", 13, 340, 120));
+    f9(ctrl(
+        hwnd,
+        w!("STATIC"),
+        &format!("{HOMEPAGE_URL}/issues"),
+        WINDOW_STYLE(0),
+        ID_ABOUT_SUPPORT,
+        140,
+        340,
+        221,
+        16,
+    ));
+    f9(label(
+        hwnd,
+        "Copyright \u{00a9} 2026 jubayerhossaingalaxy. All rights reserved.",
+        13,
+        362,
+        340,
+    ));
+    f9(ctrl(
+        hwnd,
+        w!("BUTTON"),
+        "Close",
+        WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP,
+        ID_ABOUT_CLOSE,
+        147,
+        384,
+        80,
+        22,
+    ));
 }
 
 unsafe extern "system" fn about_proc(
@@ -1990,18 +2538,61 @@ unsafe extern "system" fn about_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if msg == WM_COMMAND {
-        match wparam.0 & 0xffff {
-            ID_ABOUT_OK => {
-                let _ = SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
-            }
-            ID_ABOUT_REG => show_registration(),
-            _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
+    match msg {
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let _ = DrawIconEx(hdc, 20, 12, super::app_icon(), 48, 48, 0, None, DI_NORMAL);
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
         }
-        return LRESULT(0);
+        WM_CTLCOLORSTATIC => light_color(
+            hwnd,
+            msg,
+            wparam,
+            lparam,
+            &[ID_ABOUT_HOME, ID_ABOUT_SUPPORT],
+        ),
+        WM_LBUTTONUP => {
+            let mut pt = POINT {
+                x: (lparam.0 & 0xffff) as i16 as i32,
+                y: ((lparam.0 >> 16) & 0xffff) as i16 as i32,
+            };
+            let _ = ClientToScreen(hwnd, &mut pt);
+            for (id, url) in [(ID_ABOUT_HOME, HOMEPAGE_URL), (ID_ABOUT_SUPPORT, "issues")] {
+                let mut rc = RECT::default();
+                let _ = GetWindowRect(dlg_item(hwnd, id), &mut rc);
+                if pt.x >= rc.left && pt.x <= rc.right && pt.y >= rc.top && pt.y <= rc.bottom {
+                    if url == "issues" {
+                        open_url(&format!("{HOMEPAGE_URL}/issues"));
+                    } else {
+                        open_url(url);
+                    }
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_COMMAND => {
+            match wparam.0 & 0xffff {
+                ID_ABOUT_CLOSE => {
+                    let _ = SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+                ID_ABOUT_REG => show_registration(),
+                ID_ABOUT_CHECK => show_quick_update(),
+                ID_ABOUT_HOW => open_url(LICENSING_DOC_URL),
+                _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE | WM_DESTROY => {
+            ABOUT_HWND.store(0, Ordering::Relaxed);
+            if msg == WM_CLOSE {
+                let _ = DestroyWindow(hwnd);
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
-    dialog_tail(&ABOUT_HWND, hwnd, msg, wparam, lparam)
-        .unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
 // ---------------------------------------------------------------------
@@ -2020,96 +2611,311 @@ pub unsafe fn show_progress(download_id: i64) {
         refresh_progress(existing);
         return;
     }
+    PROG_DETAILS.store(true, Ordering::Relaxed);
+    PROG_TAB.store(0, Ordering::Relaxed);
     show_single(
         &PROGRESS_HWND,
         w!("JDMProgressDialog"),
-        w!("Download Progress"),
-        580,
-        340,
+        w!("Download status"),
+        543,
+        445,
         build_progress,
     );
 }
 
+/// Show only the controls of the selected tab page; tab 0 also honours
+/// the details toggle. Returns the client height wanted.
+unsafe fn prog_layout(hwnd: HWND) -> i32 {
+    let tab = PROG_TAB.load(Ordering::Relaxed);
+    let details = PROG_DETAILS.load(Ordering::Relaxed);
+    let page0 = if tab == 0 { SW_SHOW } else { SW_HIDE };
+    for id in [
+        ID_PROG_INFO,
+        ID_PROG_BAR,
+        ID_PROG_PAUSE,
+        ID_PROG_CANCEL,
+        ID_PROG_HIDE,
+    ] {
+        let _ = ShowWindow(dlg_item(hwnd, id), page0);
+    }
+    let extra = if tab == 0 && details {
+        SW_SHOW
+    } else {
+        SW_HIDE
+    };
+    for id in [ID_PROG_CAPTION, ID_PROG_SEG, ID_PROG_LIST] {
+        let _ = ShowWindow(dlg_item(hwnd, id), extra);
+    }
+    for (ids, show) in [
+        ([ID_PROG_LIMIT_CHK, ID_PROG_LIMIT_EDIT], tab == 1),
+        ([ID_PROG_OPEN_CHK, ID_PROG_FOLDER_CHK], tab == 2),
+    ] {
+        for id in ids {
+            let _ = ShowWindow(dlg_item(hwnd, id), if show { SW_SHOW } else { SW_HIDE });
+        }
+    }
+    set_text(
+        dlg_item(hwnd, ID_PROG_HIDE),
+        if details {
+            "<< Hide details"
+        } else {
+            ">> Show details"
+        },
+    );
+    if tab == 0 && details {
+        406
+    } else {
+        233
+    }
+}
+
+/// Resize a top-level window so its client area is w x h.
+unsafe fn resize_client(hwnd: HWND, w: i32, h: i32) {
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+    let _ = AdjustWindowRectEx(&mut rc, WINDOW_STYLE(style), false, WINDOW_EX_STYLE(0));
+    let _ = SetWindowPos(
+        hwnd,
+        HWND::default(),
+        0,
+        0,
+        rc.right - rc.left,
+        rc.bottom - rc.top,
+        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+    );
+}
+
+/// Pad a label column with spaces like the reference info box.
+fn pad(label: &str, width: usize) -> String {
+    let mut s = label.to_string();
+    while s.chars().count() < width {
+        s.push(' ');
+    }
+    s
+}
+
 unsafe fn build_progress(hwnd: HWND) {
+    let tab = ctrl(
+        hwnd,
+        w!("SysTabControl32"),
+        "",
+        WS_TABSTOP,
+        ID_PROG_TAB,
+        7,
+        3,
+        513,
+        27,
+    );
+    let _ = windows::Win32::UI::Controls::SetWindowTheme(tab, w!("Explorer"), PCWSTR::null());
+    for name in ["Download status", "Speed Limiter", "Options on completion"] {
+        let mut text = wide(name);
+        let item = TCITEMW {
+            mask: TCIF_TEXT,
+            pszText: windows::core::PWSTR(text.as_mut_ptr()),
+            ..Default::default()
+        };
+        let count = send_msg(tab, TCM_GETITEMCOUNT, None, None).0;
+        send_msg(
+            tab,
+            TCM_INSERTITEMW,
+            Some(WPARAM(count as usize)),
+            Some(LPARAM(&item as *const _ as isize)),
+        );
+    }
+    let _ = send_msg(tab, TCM_SETCURSEL, Some(WPARAM(0)), None);
+    // Info box: read-only multi-line edit without a border; the dialog
+    // paints the 1px frame (white in dark mode) in WM_PAINT.
     ctrl(
         hwnd,
-        w!("STATIC"),
+        w!("EDIT"),
         "",
-        WINDOW_STYLE(0),
-        ID_PROG_NAME,
-        18,
-        14,
-        530,
-        22,
+        WINDOW_STYLE(ES_MULTILINE as u32 | ES_READONLY as u32 | ES_AUTOVSCROLL as u32),
+        ID_PROG_INFO,
+        12,
+        34,
+        503,
+        138,
     );
     ctrl(
         hwnd,
         w!("JDMProgressBar"),
         "",
-        WS_BORDER,
+        WINDOW_STYLE(0),
         ID_PROG_BAR,
-        18,
-        48,
-        528,
-        30,
+        11,
+        180,
+        505,
+        13,
+    );
+    ctrl(
+        hwnd,
+        w!("BUTTON"),
+        "<< Hide details",
+        WINDOW_STYLE(BS_OWNERDRAW as u32) | WS_TABSTOP,
+        ID_PROG_HIDE,
+        23,
+        205,
+        137,
+        22,
+    );
+    ctrl(
+        hwnd,
+        w!("BUTTON"),
+        "Pause",
+        WINDOW_STYLE(BS_OWNERDRAW as u32) | WS_TABSTOP,
+        ID_PROG_PAUSE,
+        298,
+        205,
+        81,
+        22,
+    );
+    ctrl(
+        hwnd,
+        w!("BUTTON"),
+        "Cancel",
+        WINDOW_STYLE(BS_OWNERDRAW as u32) | WS_TABSTOP,
+        ID_PROG_CANCEL,
+        406,
+        205,
+        86,
+        22,
     );
     ctrl(
         hwnd,
         w!("STATIC"),
-        "",
-        WINDOW_STYLE(0),
-        ID_PROG_LINE1,
-        18,
-        92,
-        530,
-        20,
+        "Start positions and download progress by connections",
+        WINDOW_STYLE(2), // SS_RIGHT (R6 BUG-UI-02: 1 is SS_CENTER)
+        ID_PROG_CAPTION,
+        11,
+        231,
+        505,
+        16,
     );
-    ctrl(
-        hwnd,
-        w!("STATIC"),
-        "",
-        WINDOW_STYLE(0),
-        ID_PROG_LINE2,
-        18,
-        118,
-        530,
-        20,
-    );
-    ctrl(
-        hwnd,
-        w!("STATIC"),
-        "",
-        WINDOW_STYLE(0),
-        ID_PROG_LINE3,
-        18,
-        144,
-        530,
-        20,
-    );
-    label(hwnd, "Segments:", 18, 172, 530);
     ctrl(
         hwnd,
         w!("JDMSegmentGrid"),
         "",
-        WS_BORDER,
-        ID_PROG_GRID,
-        18,
-        194,
-        528,
-        44,
+        WINDOW_STYLE(0),
+        ID_PROG_SEG,
+        11,
+        249,
+        505,
+        12,
     );
-    button(hwnd, "Pause", ID_PROG_PAUSE, 18, 252, 110);
-    button(hwnd, "Cancel Download", ID_PROG_CANCEL, 138, 252, 150);
-    button(hwnd, "Open Folder", ID_PROG_FOLDER, 298, 252, 120);
-    button(hwnd, "Hide", ID_PROG_HIDE, 452, 252, 94);
+    let list = ctrl(
+        hwnd,
+        w!("SysListView32"),
+        "",
+        WINDOW_STYLE(LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS) | WS_TABSTOP | WS_BORDER,
+        ID_PROG_LIST,
+        11,
+        273,
+        505,
+        128,
+    );
+    let _ = windows::Win32::UI::Controls::SetWindowTheme(list, w!("Explorer"), PCWSTR::null());
+    send_msg(
+        list,
+        LVM_SETEXTENDEDLISTVIEWSTYLE,
+        None,
+        Some(LPARAM(LVS_EX_FULLROWSELECT as isize)),
+    );
+    for (i, (title, width)) in [("N.", 40), ("Downloaded", 110), ("Info", 345)]
+        .iter()
+        .enumerate()
+    {
+        let mut text = wide(title);
+        let col = LVCOLUMNW {
+            mask: LVCF_TEXT | LVCF_WIDTH,
+            cx: *width,
+            pszText: windows::core::PWSTR(text.as_mut_ptr()),
+            ..Default::default()
+        };
+        send_msg(
+            list,
+            LVM_INSERTCOLUMNW,
+            Some(WPARAM(i)),
+            Some(LPARAM(&col as *const _ as isize)),
+        );
+    }
+    // Speed Limiter page.
+    check(
+        hwnd,
+        "Limit the download speed to",
+        ID_PROG_LIMIT_CHK,
+        30,
+        50,
+        220,
+    );
+    edit(
+        hwnd,
+        &settings().speed_limit_kbps.to_string(),
+        ID_PROG_LIMIT_EDIT,
+        260,
+        48,
+        90,
+    );
+    label(
+        hwnd,
+        "KB/sec (0 = unlimited). Applies the next time this download is resumed.",
+        30,
+        80,
+        470,
+    );
+    // Options on completion page. R7 (BUG-FN-10): the checkboxes are
+    // wired — state persists per download; on completion the app
+    // opens the file and/or folder (open_on_completion).
+    let id = PROGRESS_ID.load(Ordering::Relaxed);
+    let (open_file_saved, open_folder_saved) = {
+        let app = state();
+        let read = |key: String| -> bool {
+            app.store
+                .lock()
+                .ok()
+                .and_then(|s| s.get_setting(&key).ok().flatten())
+                .as_deref()
+                == Some("1")
+        };
+        (
+            read(format!("dl.openfile.{id}")),
+            read(format!("dl.openfolder.{id}")),
+        )
+    };
+    check(
+        hwnd,
+        "Open the file when the download is complete",
+        ID_PROG_OPEN_CHK,
+        30,
+        50,
+        440,
+    );
+    check(
+        hwnd,
+        "Open the folder with the file when the download is complete",
+        ID_PROG_FOLDER_CHK,
+        30,
+        76,
+        470,
+    );
+    set_check(dlg_item(hwnd, ID_PROG_OPEN_CHK), open_file_saved);
+    set_check(dlg_item(hwnd, ID_PROG_FOLDER_CHK), open_folder_saved);
     SetTimer(hwnd, PROG_TIMER, 500, None);
+    let want = prog_layout(hwnd);
+    resize_client(hwnd, 527, want);
     refresh_progress(hwnd);
 }
 
 unsafe fn refresh_progress(hwnd: HWND) {
     let id = PROGRESS_ID.load(Ordering::Relaxed);
     let Some((item, live)) = download_snapshot(id) else {
-        set_text(dlg_item(hwnd, ID_PROG_NAME), "Download no longer exists.");
+        // R6 (BUG-FN-17): the download was removed while the dialog
+        // is open — close it instead of freezing on stale data.
+        let _ = SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
         return;
     };
     let downloaded = live
@@ -2129,48 +2935,100 @@ unsafe fn refresh_progress(hwnd: HWND) {
         item.status
     };
     let total = jdm_core::effective_total(downloaded, raw_total, st);
-    let percent = if st == jdm_core::DownloadStatus::Complete {
-        "100.0%".to_string()
+    let pct = match total {
+        Some(t) if t > 0 => downloaded as f64 / t as f64 * 100.0,
+        _ => 0.0,
+    };
+    let shown_status = if st == jdm_core::DownloadStatus::Complete {
+        "Complete".to_string()
+    } else if status == "Downloading" {
+        "Receiving data...".to_string()
     } else {
-        match total {
-            Some(t) if t > 0 => format!("{:.1}%", downloaded as f64 / t as f64 * 100.0),
-            _ => "size unknown".to_string(),
-        }
+        status.clone()
     };
-    set_text(dlg_item(hwnd, ID_PROG_NAME), &item.file_name);
-    set_text(
-        dlg_item(hwnd, ID_PROG_LINE1),
-        &format!("Status: {status}   |   {percent}"),
-    );
-    set_text(
-        dlg_item(hwnd, ID_PROG_LINE2),
-        &format!(
-            "Downloaded: {} of {}",
-            format_size(downloaded),
-            total.map(format_size).unwrap_or_else(|| "unknown".into())
-        ),
-    );
     let eta = match total {
-        Some(t) if t > downloaded => format_eta(t - downloaded, speed),
-        _ => "--:--".to_string(),
+        Some(t) if t > downloaded && speed > 0.0 => format_eta(t - downloaded, speed),
+        Some(_) => "0 sec".to_string(),
+        None => "unknown".to_string(),
     };
-    set_text(
-        dlg_item(hwnd, ID_PROG_LINE3),
-        &format!(
-            "Speed: {}   |   Time left: {eta}   |   Connections: {}",
-            format_speed(speed),
-            item.connections
-        ),
+    // Label column padded to 18 characters like the reference box.
+    let info = format!(
+        "{}\r\n{}{}\r\n\r\n{}{}\r\n{}{} ( {:.2} % )\r\n{}{}\r\n{}{}\r\n{}{}",
+        item.url,
+        pad("Status", 18),
+        shown_status,
+        pad("File size", 18),
+        total.map(format_size).unwrap_or_else(|| "unknown".into()),
+        pad("Downloaded", 18),
+        format_size(downloaded),
+        pct,
+        pad("Transfer rate", 18),
+        format_speed(speed),
+        pad("Time left", 18),
+        eta,
+        pad("Resume capability", 18),
+        if item.resumable { "Yes" } else { "No" },
     );
+    set_text(dlg_item(hwnd, ID_PROG_INFO), &info);
+    let title = wide(&format!("{pct:.0}% {}", item.file_name));
+    let _ = SetWindowTextW(hwnd, PCWSTR(title.as_ptr()));
     let running = status == "Downloading" || status == "Probing";
     set_text(
         dlg_item(hwnd, ID_PROG_PAUSE),
         if running { "Pause" } else { "Resume" },
     );
-    let bar = dlg_item(hwnd, ID_PROG_BAR);
-    let _ = InvalidateRect(bar, None, false);
-    let grid = dlg_item(hwnd, ID_PROG_GRID);
-    let _ = InvalidateRect(grid, None, false);
+    let _ = InvalidateRect(dlg_item(hwnd, ID_PROG_BAR), None, false);
+    let _ = InvalidateRect(dlg_item(hwnd, ID_PROG_SEG), None, false);
+    let _ = InvalidateRect(hwnd, None, false);
+    // Connections list: one row per segment.
+    let list = dlg_item(hwnd, ID_PROG_LIST);
+    if PROG_TAB.load(Ordering::Relaxed) == 0 && PROG_DETAILS.load(Ordering::Relaxed) {
+        let _ = send_msg(list, LVM_DELETEALLITEMS, None, None);
+        let segments: Vec<(u64, u64, u64)> = live
+            .as_ref()
+            .map(|l| l.segments.clone())
+            .unwrap_or_default();
+        for (i, (a, b, done)) in segments.iter().enumerate() {
+            let len = b - a + 1;
+            let info = if *done >= len {
+                "Downloaded"
+            } else if *done == 0 {
+                "Connecting..."
+            } else {
+                "Receiving data..."
+            };
+            let cells = [(i + 1).to_string(), format_size(*done), info.to_string()];
+            let mut first = wide(&cells[0]);
+            let lv = LVITEMW {
+                mask: LVIF_TEXT,
+                iItem: i as i32,
+                iSubItem: 0,
+                pszText: windows::core::PWSTR(first.as_mut_ptr()),
+                ..Default::default()
+            };
+            send_msg(
+                list,
+                LVM_INSERTITEMW,
+                None,
+                Some(LPARAM(&lv as *const _ as isize)),
+            );
+            for (col, cell) in cells.iter().enumerate().skip(1) {
+                let mut text = wide(cell);
+                let sub = LVITEMW {
+                    iItem: i as i32,
+                    iSubItem: col as i32,
+                    pszText: windows::core::PWSTR(text.as_mut_ptr()),
+                    ..Default::default()
+                };
+                send_msg(
+                    list,
+                    LVM_SETITEMTEXTW,
+                    Some(WPARAM(i)),
+                    Some(LPARAM(&sub as *const _ as isize)),
+                );
+            }
+        }
+    }
 }
 
 unsafe extern "system" fn progress_proc(
@@ -2180,6 +3038,31 @@ unsafe extern "system" fn progress_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        // OWNER REPORT (2026-12-29): the dark/light mix in this dialog
+        // looked broken. Like the reference recordings, the Download
+        // status dialog stays LIGHT in every theme — handle the colour
+        // messages here instead of letting the palette-based tail
+        // recolour it.
+        WM_ERASEBKGND => {
+            let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            let _ = FillRect(hdc, &rc, GetSysColorBrush(COLOR_BTNFACE));
+            LRESULT(1)
+        }
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+            let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
+            let _ = SetBkMode(hdc, TRANSPARENT);
+            let _ = SetTextColor(hdc, COLORREF(0));
+            LRESULT(GetSysColorBrush(COLOR_BTNFACE).0 as isize)
+        }
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
+            let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
+            let _ = windows::Win32::Graphics::Gdi::SetBkColor(hdc, COLORREF(0xFFFFFF));
+            let _ = SetTextColor(hdc, COLORREF(0));
+            LRESULT(GetStockObject(WHITE_BRUSH).0 as isize)
+        }
+        WM_DRAWITEM => super::flow::draw_button_light(lparam),
         WM_TIMER => {
             refresh_progress(hwnd);
             LRESULT(0)
@@ -2200,6 +3083,23 @@ unsafe extern "system" fn progress_proc(
                     }
                     refresh_progress(hwnd);
                 }
+                ID_PROG_OPEN_CHK | ID_PROG_FOLDER_CHK => {
+                    // R7 (BUG-FN-10): persist per-download completion
+                    // options as they are ticked.
+                    let cmd = wparam.0 & 0xffff;
+                    let on = get_check(dlg_item(hwnd, cmd)) as i32;
+                    let key = if cmd == ID_PROG_OPEN_CHK {
+                        format!("dl.openfile.{id}")
+                    } else {
+                        format!("dl.openfolder.{id}")
+                    };
+                    let app = state();
+                    let saved = app
+                        .store
+                        .lock()
+                        .map(|store| store.set_setting(&key, &on.to_string()).is_ok());
+                    let _ = saved;
+                }
                 ID_PROG_CANCEL => {
                     let name = download_snapshot(id)
                         .map(|(item, _)| item.file_name)
@@ -2214,24 +3114,60 @@ unsafe extern "system" fn progress_proc(
                     }
                     refresh_progress(hwnd);
                 }
-                ID_PROG_FOLDER => {
-                    if let Some((item, _)) = download_snapshot(id) {
-                        let folder = wide(&item.folder);
-                        ShellExecuteW(
-                            hwnd,
-                            w!("open"),
-                            PCWSTR(folder.as_ptr()),
-                            PCWSTR::null(),
-                            PCWSTR::null(),
-                            SW_SHOWNORMAL,
-                        );
-                    }
-                }
                 ID_PROG_HIDE => {
-                    let _ = SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                    let v = !PROG_DETAILS.load(Ordering::Relaxed);
+                    PROG_DETAILS.store(v, Ordering::Relaxed);
+                    let want = prog_layout(hwnd);
+                    resize_client(hwnd, 527, want);
                 }
                 _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
             }
+            LRESULT(0)
+        }
+        WM_NOTIFY => {
+            let hdr = &*(lparam.0 as *const NMHDR);
+            if hdr.idFrom == ID_PROG_TAB && hdr.code == TCN_SELCHANGE {
+                let tab = dlg_item(hwnd, ID_PROG_TAB);
+                let sel = send_msg(tab, TCM_GETCURSEL, None, None).0 as usize;
+                // Leaving the limiter page applies its value.
+                // R7 (BUG-FN-10): unchecking the limit now also works
+                // (0 KB/s = unlimited) instead of being ignored.
+                if PROG_TAB.load(Ordering::Relaxed) == 1 {
+                    let on = get_check(dlg_item(hwnd, ID_PROG_LIMIT_CHK));
+                    if on {
+                        let kbps: u32 = get_text(dlg_item(hwnd, ID_PROG_LIMIT_EDIT))
+                            .parse()
+                            .unwrap_or(0);
+                        super::update_settings(|s| s.speed_limit_kbps = kbps);
+                    } else {
+                        super::update_settings(|s| s.speed_limit_kbps = 0);
+                    }
+                }
+                PROG_TAB.store(sel, Ordering::Relaxed);
+                let want = prog_layout(hwnd);
+                resize_client(hwnd, 527, want);
+            }
+            LRESULT(0)
+        }
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            // Frame around the info box (this dialog stays light).
+            let rgb = 0x7A7A7A_u32;
+            let brush =
+                CreateSolidBrush(windows::Win32::Foundation::COLORREF(Palette::colorref(rgb)));
+            let _ = FrameRect(
+                hdc,
+                &RECT {
+                    left: 11,
+                    top: 33,
+                    right: 516,
+                    bottom: 173,
+                },
+                brush,
+            );
+            let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(brush.0));
+            let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
         WM_DESTROY => {
@@ -2271,7 +3207,6 @@ fn progress_fraction() -> Option<f32> {
 }
 
 unsafe fn paint_bar_d2d(hwnd: HWND, rect: RECT, fraction: Option<f32>) -> bool {
-    let pal = palette();
     D2D_BAR.with(|slot| {
         let mut slot = slot.borrow_mut();
         let needs_create = slot
@@ -2315,9 +3250,10 @@ unsafe fn paint_bar_d2d(hwnd: HWND, rect: RECT, fraction: Option<f32>) -> bool {
         };
         let draw = (|| -> windows::core::Result<()> {
             target.BeginDraw();
-            target.Clear(Some(&color(pal.surface)));
-            let track = target.CreateSolidColorBrush(&color(pal.muted), None)?;
-            let fill = target.CreateSolidColorBrush(&color(pal.accent), None)?;
+            // The bar sits on the light dialog surface (R-D4).
+            target.Clear(Some(&color(0xF0F0F0)));
+            let track = target.CreateSolidColorBrush(&color(PROG_TRACK), None)?;
+            let fill = target.CreateSolidColorBrush(&color(PROG_FILL), None)?;
             let (w, h) = (rect.right as f32, rect.bottom as f32);
             target.FillRectangle(
                 &D2D_RECT_F {
@@ -2350,11 +3286,10 @@ unsafe fn paint_bar_d2d(hwnd: HWND, rect: RECT, fraction: Option<f32>) -> bool {
 }
 
 unsafe fn paint_bar_gdi(hwnd: HWND, rect: RECT, fraction: Option<f32>) {
-    let pal = palette();
     let mut ps = PAINTSTRUCT::default();
     let hdc = BeginPaint(hwnd, &mut ps);
     let track = CreateSolidBrush(windows::Win32::Foundation::COLORREF(Palette::colorref(
-        pal.muted,
+        PROG_TRACK,
     )));
     let _ = FillRect(hdc, &rect, track);
     let frac = fraction.unwrap_or(0.3);
@@ -2365,7 +3300,7 @@ unsafe fn paint_bar_gdi(hwnd: HWND, rect: RECT, fraction: Option<f32>) {
         bottom: rect.bottom,
     };
     let fill = CreateSolidBrush(windows::Win32::Foundation::COLORREF(Palette::colorref(
-        pal.accent,
+        PROG_FILL,
     )));
     let _ = FillRect(hdc, &fill_rect, fill);
     let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(track.0));
@@ -2428,17 +3363,16 @@ unsafe extern "system" fn segment_grid_proc(
 ) -> LRESULT {
     match msg {
         WM_PAINT => {
-            let pal = palette();
             let mut rect = RECT::default();
             let _ = GetClientRect(hwnd, &mut rect);
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
             let track = CreateSolidBrush(windows::Win32::Foundation::COLORREF(Palette::colorref(
-                pal.muted,
+                SEG_TRACK,
             )));
             let _ = FillRect(hdc, &rect, track);
             let fill = CreateSolidBrush(windows::Win32::Foundation::COLORREF(Palette::colorref(
-                pal.accent,
+                SEG_FILL,
             )));
             let cells = segment_cells();
             let n = cells.len().max(1) as i32;
@@ -2453,17 +3387,33 @@ unsafe extern "system" fn segment_grid_proc(
                     bottom: rect.bottom - gap,
                 };
                 let _ = FillRect(hdc, &cell, track);
-                let fh = ((rect.bottom - gap * 2) as f32 * frac) as i32;
-                if fh > 0 {
+                // Horizontal fill: the downloaded part of the segment
+                // grows from the left edge of its cell.
+                let fw = ((cw as f32) * frac) as i32;
+                if fw > 0 {
                     let fr = RECT {
                         left: x,
-                        top: rect.bottom - gap - fh,
-                        right: x + cw,
+                        top: gap,
+                        right: x + fw,
                         bottom: rect.bottom - gap,
                     };
                     let _ = FillRect(hdc, &fr, fill);
                 }
             }
+            let edge = CreateSolidBrush(windows::Win32::Foundation::COLORREF(Palette::colorref(
+                SEG_EDGE,
+            )));
+            let _ = FrameRect(
+                hdc,
+                &RECT {
+                    left: 0,
+                    top: 0,
+                    right: rect.right,
+                    bottom: rect.bottom,
+                },
+                edge,
+            );
+            let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(edge.0));
             let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(track.0));
             let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(fill.0));
             let _ = EndPaint(hwnd, &ps);
@@ -2511,6 +3461,23 @@ const ID_GEN_FIELD0: usize = 7100;
 const ID_GEN_BTN0: usize = 7200;
 
 static GENERIC_OPEN: AtomicBool = AtomicBool::new(false);
+/// R5 (BUG-FN-29): true while any modal loop (MessageBox, flow modal
+/// dialogs, generic dialogs) is pumping messages, so the 500 ms timer
+/// work never re-enters under an open dialog.
+static MODAL_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// True while a modal message loop is pumping (R5).
+pub fn modal_open() -> bool {
+    MODAL_OPEN.load(Ordering::Relaxed)
+}
+
+/// RAII-free guard helpers for modal loops (R5).
+pub(crate) fn modal_enter() {
+    MODAL_OPEN.store(true, Ordering::Relaxed);
+}
+pub(crate) fn modal_leave() {
+    MODAL_OPEN.store(false, Ordering::Relaxed);
+}
 static GENERIC_SPEC: Mutex<Option<GenericDialogSpec>> = Mutex::new(None);
 static GENERIC_RESULT: Mutex<Option<GenericResult>> = Mutex::new(None);
 
@@ -3161,9 +4128,13 @@ const ID_GRAB_STATUS: usize = 6205;
 const ID_GRAB_LIST: usize = 6206;
 const ID_GRAB_DOWNLOAD_SEL: usize = 6207;
 const ID_GRAB_DOWNLOAD_ALL: usize = 6208;
+const ID_GRAB_STOP: usize = 6210;
 const ID_GRAB_CLOSE: usize = 6209;
 const GRAB_TIMER: usize = 8;
 static GRAB_HWND: AtomicUsize = AtomicUsize::new(0);
+/// R8 (BUG-FN-26): the explore worker checks this between pages so a
+/// stopped grabber actually stops instead of running to its limits.
+static GRAB_CANCEL: AtomicBool = AtomicBool::new(false);
 static GRAB_SHOWN_VERSION: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Default)]
@@ -3212,6 +4183,8 @@ unsafe fn build_grabber(hwnd: HWND) {
     );
     set_check(dlg_item(hwnd, ID_GRAB_SAME_HOST), true);
     button(hwnd, "Explore", ID_GRAB_EXPLORE, 566, 84, 120);
+    // R8 (BUG-FN-26): explore could never be stopped.
+    button(hwnd, "Stop", ID_GRAB_STOP, 566, 124, 120);
     let status = ctrl(
         hwnd,
         w!("STATIC"),
@@ -3328,6 +4301,11 @@ fn run_grabber(config: GrabberConfig) {
     for _level in 0..config.depth {
         let mut next: Vec<String> = Vec::new();
         for page in frontier {
+            // R8 (BUG-FN-26): the Stop button sets the flag; the
+            // explore loop leaves within one page.
+            if GRAB_CANCEL.load(Ordering::Relaxed) {
+                break;
+            }
             if pages >= 50 || results.len() >= config.max_links {
                 break;
             }
@@ -3361,6 +4339,9 @@ fn run_grabber(config: GrabberConfig) {
                 s.status = format!("Exploring… {done_pages} page(s) read, {found} link(s) found");
                 s.results = results.clone();
             });
+            if GRAB_CANCEL.load(Ordering::Relaxed) {
+                break;
+            }
         }
         frontier = next;
         if frontier.is_empty() {
@@ -3371,7 +4352,9 @@ fn run_grabber(config: GrabberConfig) {
     grab_update(|s| {
         s.running = false;
         s.results = results.clone();
-        s.status = if results.is_empty() && !last_error.is_empty() {
+        s.status = if GRAB_CANCEL.load(Ordering::Relaxed) {
+            format!("Stopped. {} link(s) found so far.", results.len())
+        } else if results.is_empty() && !last_error.is_empty() {
             format!("No links found. Last error: {last_error}")
         } else {
             format!(
@@ -3476,7 +4459,12 @@ unsafe extern "system" fn grabber_proc(
                         message(hwnd, "Site Grabber", &problems.join("\n"));
                         return LRESULT(0);
                     }
+                    GRAB_CANCEL.store(false, Ordering::Relaxed);
                     std::thread::spawn(move || run_grabber(config));
+                }
+                ID_GRAB_STOP => {
+                    // R8 (BUG-FN-26): ask the explore worker to stop.
+                    GRAB_CANCEL.store(true, Ordering::Relaxed);
                 }
                 ID_GRAB_DOWNLOAD_SEL => grabber_download(hwnd, true),
                 ID_GRAB_DOWNLOAD_ALL => grabber_download(hwnd, false),

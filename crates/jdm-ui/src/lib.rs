@@ -20,13 +20,20 @@ pub mod engine_adapter;
 pub mod grabber;
 pub mod props;
 pub mod settings;
+pub mod spool;
 
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
-pub use win::run;
+pub use win::{run, show_startup_error};
 
 #[cfg(not(windows))]
 pub fn run() -> Result<(), String> {
     Err("JDM UI runs on Windows only; core/engine/store are cross-platform".to_string())
+}
+
+/// Startup failure surface: message box on Windows, stderr elsewhere.
+#[cfg(not(windows))]
+pub fn show_startup_error(text: &str) {
+    eprintln!("JDM: {text}");
 }

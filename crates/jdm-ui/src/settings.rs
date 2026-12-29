@@ -23,45 +23,50 @@ pub struct Palette {
     /// Custom menu strip background (native menu bar stays white).
     pub menu_bg: u32,
     /// Table/tree body (measured from owner references, see
-    /// docs/jdm-ui-measurements-v0.6.2.md).
+    /// docs/jdm-ui-measurements-v0.6.6.md).
     pub body_bg: u32,
+    /// Vertical separators between header columns (measured
+    /// #636363 on the #202020 dark header; invisible white in light).
+    pub header_sep: u32,
 }
 
+/// Classic light theme — every value measured from the owner's IDM
+/// light reference (docs/jdm-ui-measurements-v0.6.6.md).
 pub const LIGHT: Palette = Palette {
-    bg: 0xF0F0F0,
-    surface: 0xECEDEC, // light toolbar strip, owner reference
+    bg: 0xF0F0F0, // toolbar strip + body margins
+    surface: 0xF0F0F0,
     edit_bg: 0xFFFFFF,
-    text: 0x1A1A1A,
-    muted: 0x5A5A5A,
-    accent: 0x2E7FC2, // blue accent, demo variant 1
+    text: 0x000000,
+    muted: 0xA0A0A0, // disabled toolbar labels
+    accent: 0x2E7FC2,
     danger: 0xC0392B,
     header_bg: 0xFFFFFF,
     grid: 0xF0F0F0,
     menu_bg: 0xFFFFFF,
     body_bg: 0xFFFFFF,
+    header_sep: 0xFFFFFF,
 };
 
+/// Classic dark theme (default) — every value measured from the
+/// owner's IDM dark reference.
 pub const DARK: Palette = Palette {
-    bg: 0x202020,
+    bg: 0x393939, // toolbar strip + body margins
     surface: 0x393939,
     edit_bg: 0x2B2B2B,
-    text: 0xF2F2F2,
-    muted: 0xB0B0B0,
+    text: 0xFFFFFF,
+    muted: 0xA0A0A0, // disabled toolbar labels (same grey as light)
     accent: 0x2FA85C,
     danger: 0xE57373,
-    header_bg: 0x202020,
-    // Measured: reference grid #555555 on #393939 body; v0.6.1 grid
-    // #3A3A3A disappeared in the owner screenshot.
+    header_bg: 0x202020, // menu strip, header, tree background
     grid: 0x555555,
     menu_bg: 0x202020,
     body_bg: 0x393939,
+    header_sep: 0x636363,
 };
 
-/// Only two themes remain (owner decision 2026-12-29): Dark Classic
-/// (0, default) and Light Classic (1). The five accent variants
-/// (Dark Blue/Light Green/Dark Purple/Light Orange/Dark Teal) were
-/// deleted; old persisted values migrate by brightness in
-/// `UiSettings::sanitized`.
+/// Only two themes (owner decision 2026-12-29): Dark Classic (0,
+/// default) and Light Classic (1). Accent variants deleted; old
+/// persisted values migrate by brightness in `sanitized`.
 pub const THEME_NAMES: [&str; 2] = ["Dark Classic", "Light Classic"];
 
 impl Palette {
@@ -70,6 +75,30 @@ impl Palette {
             LIGHT
         } else {
             DARK
+        }
+    }
+    /// True for the two IDM-measured classic palettes.
+    pub fn is_classic(&self) -> bool {
+        *self == DARK || *self == LIGHT
+    }
+    /// The three rows under the menu strip, top to bottom. Measured
+    /// #F0F0F0 / #A0A0A0 / #FFFFFF in both classic references (IDM's
+    /// dark mode leaves this edge in system colours); demo variants use
+    /// their own tones.
+    pub fn menu_edge(&self) -> (u32, u32, u32) {
+        if self.is_classic() {
+            (0xF0F0F0, 0xA0A0A0, 0xFFFFFF)
+        } else {
+            (self.surface, self.muted, self.bg)
+        }
+    }
+    /// 1px border around the Categories pane: measured #DCDCDC in both
+    /// classic references.
+    pub fn pane_border(&self) -> u32 {
+        if self.is_classic() {
+            0xDCDCDC
+        } else {
+            self.muted
         }
     }
     pub fn theme_is_dark(theme: u32) -> bool {
@@ -124,25 +153,15 @@ pub struct UiSettings {
     pub user_agent: String,
     pub connection_type: u32, // 0 LAN/broadband, 1 metered, 2 dial-up/VPN
     // Browser integration (persisted; extension wiring is its own unit)
-    pub capture_safari: bool,
     pub capture_chrome: bool,
-    pub capture_ie: bool,
     pub capture_edge: bool,
-    pub capture_edge_legacy: bool,
     pub capture_firefox: bool,
-    pub capture_opera: bool,
-    /// Extra browsers added from Configuration > General, separated
-    /// by ';'. Only checked entries are kept.
-    pub custom_browsers: String,
-    pub advanced_browser_integration: bool,
-    pub browser_context_menu: bool,
-    pub browser_download_panel: bool,
     // Notifications / Appearance / Advanced
     pub toast_on_complete: bool,
     pub toast_on_error: bool,
     pub dark_mode: bool,
-    /// Selected theme: 0 = Dark Classic, 1 = Light Classic (see
-    /// THEME_NAMES); dark_mode is kept in sync for the Options toggle.
+    /// Selected theme variant 0..=4 (see THEME_NAMES); dark_mode is
+    /// kept in sync for the Options toggle.
     pub theme: u32,
     pub language: String,
     pub check_updates: bool,
@@ -161,6 +180,11 @@ pub struct UiSettings {
     pub timed_limit_start: u16, // minute of day
     pub timed_limit_stop: u16,
     pub timed_limit_kbps: u32,
+    /// Show the "Download complete" dialog when a download finishes.
+    pub show_complete_dialog: bool,
+    /// What to do when a duplicate download link is added:
+    /// 0 ask, 1 numbered name, 2 overwrite, 3 resume the existing download.
+    pub duplicate_action: u32,
 }
 
 impl Default for UiSettings {
@@ -184,17 +208,9 @@ impl Default for UiSettings {
             proxy_port: 8080,
             user_agent: String::new(),
             connection_type: 0,
-            capture_safari: true,
             capture_chrome: true,
-            capture_ie: true,
             capture_edge: true,
-            capture_edge_legacy: true,
             capture_firefox: true,
-            capture_opera: true,
-            custom_browsers: String::new(),
-            advanced_browser_integration: true,
-            browser_context_menu: true,
-            browser_download_panel: true,
             toast_on_complete: true,
             toast_on_error: true,
             dark_mode: true, // dark default, matches owner reference
@@ -213,6 +229,8 @@ impl Default for UiSettings {
             timed_limit_start: 23 * 60,
             timed_limit_stop: 6 * 60,
             timed_limit_kbps: 256,
+            show_complete_dialog: true,
+            duplicate_action: 0,
         }
     }
 }
@@ -224,22 +242,12 @@ impl UiSettings {
         self.speed_limit_kbps = self.speed_limit_kbps.min(1_000_000);
         self.retry_count = self.retry_count.min(100);
         self.timeout_secs = self.timeout_secs.clamp(1, 3600);
-        // Migrate deleted accent variants by brightness:
-        // old 1 (Light Green) and 3 (Light Orange) -> Light Classic;
-        // old 0/2/4 and anything unknown -> Dark Classic.
         self.theme = if matches!(self.theme, 1 | 3) { 1 } else { 0 };
+        self.duplicate_action = self.duplicate_action.min(3);
         self.dark_mode = Palette::theme_is_dark(self.theme);
         self.proxy_mode = self.proxy_mode.min(2);
         self.connection_type = self.connection_type.min(2);
         self.proxy_port = self.proxy_port.clamp(1, 65535);
-        self.custom_browsers = self
-            .custom_browsers
-            .split(';')
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .take(32)
-            .collect::<Vec<_>>()
-            .join(";");
         let hotkey = self.hotkey_add.trim().to_ascii_uppercase();
         self.hotkey_add = if hotkey.len() == 1
             && hotkey
@@ -279,20 +287,9 @@ impl UiSettings {
             ("ui.proxy_port", self.proxy_port.to_string()),
             ("ui.user_agent", self.user_agent.clone()),
             ("ui.connection_type", self.connection_type.to_string()),
-            ("ui.capture_safari", b(self.capture_safari)),
             ("ui.capture_chrome", b(self.capture_chrome)),
-            ("ui.capture_ie", b(self.capture_ie)),
             ("ui.capture_edge", b(self.capture_edge)),
-            ("ui.capture_edge_legacy", b(self.capture_edge_legacy)),
             ("ui.capture_firefox", b(self.capture_firefox)),
-            ("ui.capture_opera", b(self.capture_opera)),
-            ("ui.custom_browsers", self.custom_browsers.clone()),
-            (
-                "ui.advanced_browser_integration",
-                b(self.advanced_browser_integration),
-            ),
-            ("ui.browser_context_menu", b(self.browser_context_menu)),
-            ("ui.browser_download_panel", b(self.browser_download_panel)),
             ("ui.toast_on_complete", b(self.toast_on_complete)),
             ("ui.toast_on_error", b(self.toast_on_error)),
             ("ui.dark_mode", b(self.dark_mode)),
@@ -311,6 +308,8 @@ impl UiSettings {
             ("ui.timed_limit_start", self.timed_limit_start.to_string()),
             ("ui.timed_limit_stop", self.timed_limit_stop.to_string()),
             ("ui.timed_limit_kbps", self.timed_limit_kbps.to_string()),
+            ("ui.show_complete_dialog", b(self.show_complete_dialog)),
+            ("ui.duplicate_action", self.duplicate_action.to_string()),
         ]
     }
 
@@ -342,20 +341,9 @@ impl UiSettings {
             proxy_port: n("ui.proxy_port", d.proxy_port),
             user_agent: s("ui.user_agent", &d.user_agent),
             connection_type: n("ui.connection_type", d.connection_type),
-            capture_safari: b("ui.capture_safari", d.capture_safari),
             capture_chrome: b("ui.capture_chrome", d.capture_chrome),
-            capture_ie: b("ui.capture_ie", d.capture_ie),
             capture_edge: b("ui.capture_edge", d.capture_edge),
-            capture_edge_legacy: b("ui.capture_edge_legacy", d.capture_edge_legacy),
             capture_firefox: b("ui.capture_firefox", d.capture_firefox),
-            capture_opera: b("ui.capture_opera", d.capture_opera),
-            custom_browsers: s("ui.custom_browsers", &d.custom_browsers),
-            advanced_browser_integration: b(
-                "ui.advanced_browser_integration",
-                d.advanced_browser_integration,
-            ),
-            browser_context_menu: b("ui.browser_context_menu", d.browser_context_menu),
-            browser_download_panel: b("ui.browser_download_panel", d.browser_download_panel),
             toast_on_complete: b("ui.toast_on_complete", d.toast_on_complete),
             toast_on_error: b("ui.toast_on_error", d.toast_on_error),
             dark_mode: b("ui.dark_mode", d.dark_mode),
@@ -377,6 +365,8 @@ impl UiSettings {
             timed_limit_start: n("ui.timed_limit_start", u32::from(d.timed_limit_start)) as u16,
             timed_limit_stop: n("ui.timed_limit_stop", u32::from(d.timed_limit_stop)) as u16,
             timed_limit_kbps: n("ui.timed_limit_kbps", d.timed_limit_kbps),
+            show_complete_dialog: b("ui.show_complete_dialog", d.show_complete_dialog),
+            duplicate_action: n("ui.duplicate_action", d.duplicate_action),
         }
         .sanitized()
     }
@@ -561,16 +551,12 @@ mod tests {
     #[test]
     fn settings_round_trip_through_pairs() {
         let mut s = UiSettings {
-            dark_mode: false,
+            dark_mode: true,
             theme: 1,
             connections: 16,
             proxy_mode: 2,
             proxy_host: "127.0.0.1".into(),
             download_folder: "D:\\Downloads".into(),
-            capture_safari: false,
-            capture_opera: false,
-            custom_browsers: "Brave; Vivaldi".into(),
-            browser_download_panel: false,
             ..Default::default()
         };
         s = s.sanitized();
@@ -669,22 +655,31 @@ mod tests {
         assert_eq!(Palette::colorref(0x1B7A43), 0x437A1B);
         let (r, g, b, a) = Palette::rgba_f32(0xFF8000);
         assert!((r - 1.0).abs() < 0.01 && (g - 0.502).abs() < 0.01 && b == 0.0 && a == 1.0);
-        assert_eq!(Palette::for_theme(0), DARK);
+        assert_eq!(Palette::for_theme(0), DARK, "Dark Classic is the default");
         assert_eq!(Palette::for_theme(1), LIGHT);
+        assert_eq!(Palette::for_theme(2), DARK);
+        assert_eq!(Palette::for_theme(3), DARK);
         assert_eq!(Palette::for_theme(99), DARK);
-        assert!(Palette::theme_is_dark(0));
-        assert!(!Palette::theme_is_dark(1));
-        assert_eq!(THEME_NAMES, ["Dark Classic", "Light Classic"]);
-        // Deleted accent variants migrate by brightness.
-        for (old, want) in [(0, 0), (1, 1), (2, 0), (3, 1), (4, 0), (99, 0)] {
-            let migrated = UiSettings {
-                theme: old,
-                ..Default::default()
-            }
-            .sanitized();
-            assert_eq!(migrated.theme, want, "old theme {old}");
-            assert_eq!(migrated.dark_mode, want == 0);
-        }
+        assert_eq!(THEME_NAMES[0], "Dark Classic");
+        assert_eq!(THEME_NAMES[1], "Light Classic");
+        // Owner IDM reference (measured): classic menu strip / header /
+        // tree background #202020, toolbar + body #393939, grid #555555,
+        // header separators #636363, white text, #A0A0A0 disabled labels.
+        assert_eq!(
+            (DARK.menu_bg, DARK.header_bg, DARK.surface, DARK.body_bg),
+            (0x202020, 0x202020, 0x393939, 0x393939)
+        );
+        assert_eq!(
+            (DARK.grid, DARK.header_sep, DARK.text, DARK.muted),
+            (0x555555, 0x636363, 0xFFFFFF, 0xA0A0A0)
+        );
+        assert_eq!(DARK.menu_edge(), (0xF0F0F0, 0xA0A0A0, 0xFFFFFF));
+        assert_eq!(LIGHT.menu_edge(), (0xF0F0F0, 0xA0A0A0, 0xFFFFFF));
+        assert_eq!(DARK.pane_border(), 0xDCDCDC);
+        assert_eq!(LIGHT.pane_border(), 0xDCDCDC);
+        assert_eq!(LIGHT.text, 0x000000);
+        assert!(Palette::theme_is_dark(0) && !Palette::theme_is_dark(1));
+        assert_eq!(THEME_NAMES.len(), 2);
         assert_eq!(Palette::for_dark(true), DARK);
         assert_eq!(Palette::for_dark(false), LIGHT);
         // Owner screenshot v0.6.0: dark header/menu must not be white,

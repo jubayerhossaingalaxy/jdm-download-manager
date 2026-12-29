@@ -1397,3 +1397,347 @@ mod tests {
         assert_eq!(split_program_command("  "), None);
     }
 }
+
+/// Plan for the download-table diff (R1: BUG-FN-02/FN-03/PERF-01):
+/// turn the current ListView rows (row order = download ids kept in
+/// each row's `lParam`) into the desired order with minimal churn so
+/// the selection and scroll position survive and nothing flickers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowPlan {
+    /// Original row indices to delete (caller iterates descending).
+    pub delete_rows: Vec<usize>,
+    /// Rows to insert: (download id, desired position).
+    pub inserts: Vec<(i64, usize)>,
+    /// True when the surviving rows would land in a different order:
+    /// the caller rebuilds the whole list instead of diffing.
+    pub rebuild: bool,
+}
+
+/// Diff the current row ids against the desired row ids. Deletes are
+/// applied first (descending), then inserts (ascending desired
+/// position), then every row is updated in place.
+pub fn row_plan(existing: &[i64], desired: &[i64]) -> RowPlan {
+    let desired_set: std::collections::HashSet<i64> = desired.iter().copied().collect();
+    let existing_set: std::collections::HashSet<i64> = existing.iter().copied().collect();
+    let delete_rows: Vec<usize> = existing
+        .iter()
+        .enumerate()
+        .filter(|(_, id)| !desired_set.contains(id))
+        .map(|(i, _)| i)
+        .collect();
+    let surviving: Vec<i64> = existing
+        .iter()
+        .copied()
+        .filter(|id| desired_set.contains(id))
+        .collect();
+    let desired_surviving: Vec<i64> = desired
+        .iter()
+        .copied()
+        .filter(|id| existing_set.contains(id))
+        .collect();
+    let inserts: Vec<(i64, usize)> = desired
+        .iter()
+        .enumerate()
+        .filter(|(_, id)| !existing_set.contains(id))
+        .map(|(k, id)| (*id, k))
+        .collect();
+    // Duplicates (a download listed twice) or a reordering cannot be
+    // expressed as insert+update: rebuild once instead.
+    if surviving != desired_surviving {
+        return RowPlan {
+            delete_rows,
+            inserts: Vec::new(),
+            rebuild: true,
+        };
+    }
+    RowPlan {
+        delete_rows,
+        inserts,
+        rebuild: false,
+    }
+}
+
+#[cfg(test)]
+mod row_plan_tests {
+    use super::row_plan;
+
+    #[test]
+    fn identical_rows_need_nothing() {
+        let plan = row_plan(&[1, 2, 3], &[1, 2, 3]);
+        assert_eq!(
+            plan,
+            super::RowPlan {
+                delete_rows: vec![],
+                inserts: vec![],
+                rebuild: false
+            }
+        );
+    }
+
+    #[test]
+    fn append_and_prepend_insert_only() {
+        assert_eq!(row_plan(&[1, 2], &[1, 2, 3]).inserts, vec![(3, 2)]);
+        assert_eq!(row_plan(&[2], &[1, 2]).inserts, vec![(1, 0)]);
+    }
+
+    #[test]
+    fn removed_row_is_deleted() {
+        let plan = row_plan(&[1, 2, 3], &[1, 3]);
+        assert_eq!(plan.delete_rows, vec![1]);
+        assert!(plan.inserts.is_empty());
+        assert!(!plan.rebuild);
+    }
+
+    #[test]
+    fn mixed_delete_and_insert() {
+        let plan = row_plan(&[1, 2, 5], &[1, 3, 4, 5]);
+        assert_eq!(plan.delete_rows, vec![1]);
+        assert_eq!(plan.inserts, vec![(3, 1), (4, 2)]);
+        assert!(!plan.rebuild);
+    }
+
+    #[test]
+    fn reordering_rebuilds() {
+        assert!(row_plan(&[1, 2, 3], &[3, 2, 1]).rebuild);
+    }
+
+    #[test]
+    fn duplicate_existing_rebuilds() {
+        assert!(row_plan(&[1, 1], &[1]).rebuild);
+    }
+
+    #[test]
+    fn from_empty_all_inserts() {
+        let plan = row_plan(&[], &[7, 8]);
+        assert_eq!(plan.inserts, vec![(7, 0), (8, 1)]);
+    }
+}
+
+/// R6 (BUG-FN-20): truncate to at most `max_bytes` without slicing
+/// through a multi-byte character — a byte-oriented fallback in the
+/// "Download complete" dialog could panic (panic = abort) on file
+/// names longer than 60 bytes with Bangla/other multi-byte characters.
+pub fn truncate_at_boundary(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut cut = max_bytes;
+    while cut > 0 && !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    &s[..cut]
+}
+
+#[cfg(test)]
+mod truncate_tests {
+    use super::truncate_at_boundary;
+
+    #[test]
+    fn short_strings_pass_through() {
+        assert_eq!(truncate_at_boundary("hello", 60), "hello");
+    }
+
+    #[test]
+    fn ascii_cut() {
+        assert_eq!(truncate_at_boundary(&"a".repeat(100), 57), &"a".repeat(57));
+    }
+
+    #[test]
+    fn multibyte_never_panic() {
+        // Bangla letters are 3 bytes: 40 chars = 120 bytes.
+        let s = "ক".repeat(40);
+        assert_eq!(truncate_at_boundary(&s, 57).len(), 57);
+        // Mixed: 1 ascii + 30 Bangla = 91 bytes; byte 60 is mid-char.
+        let mixed = format!("a{}", "ক".repeat(30));
+        let cut = truncate_at_boundary(&mixed, 60);
+        assert!(mixed.starts_with(cut));
+        assert!(cut.is_char_boundary(cut.len()));
+        assert!(cut.len() <= 60);
+    }
+}
+
+/// R7 (BUG-FN-08): pick the next downloads to start so that at most
+/// `max_parallel` run at once. Returns the ids to start, in queue
+/// order. Only items that are neither finished nor already running are
+/// considered.
+pub fn next_queued(
+    items: &[(i64, u8, bool, bool, bool)],
+    max_parallel: u32,
+    running: usize,
+) -> Vec<i64> {
+    // Tuple items: (id, status_code, complete, downloading, probing).
+    let slots = (max_parallel.clamp(1, 32) as usize).saturating_sub(running);
+    let mut out = Vec::new();
+    if slots == 0 {
+        return out;
+    }
+    for (id, _status, complete, downloading, probing) in items {
+        if out.len() >= slots {
+            break;
+        }
+        if *complete || *downloading || *probing {
+            continue;
+        }
+        out.push(*id);
+    }
+    out
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::next_queued;
+
+    #[test]
+    fn respects_max_parallel() {
+        let items = vec![
+            (1, 0, false, false, false),
+            (2, 0, false, false, false),
+            (3, 0, false, false, false),
+            (4, 0, false, false, false),
+        ];
+        assert_eq!(next_queued(&items, 3, 0), vec![1, 2, 3]);
+        assert_eq!(next_queued(&items, 3, 2), vec![1]);
+        assert!(next_queued(&items, 3, 3).is_empty());
+    }
+
+    #[test]
+    fn skips_complete_and_running() {
+        let items = vec![
+            (1, 0, true, false, false),
+            (2, 0, false, true, false),
+            (3, 0, false, false, true),
+            (4, 0, false, false, false),
+        ];
+        assert_eq!(next_queued(&items, 8, 0), vec![4]);
+    }
+
+    #[test]
+    fn clamps_parallel() {
+        let items = vec![(1, 0, false, false, false), (2, 0, false, false, false)];
+        assert_eq!(next_queued(&items, 99, 0).len(), 2);
+    }
+}
+
+/// R15 (reference comparison #3): saved site logins — the IDM-style
+/// "Sites Logins" Configuration page. One record per line, fields
+/// separated by single tabs: `host<TAB>username<TAB>password`. The
+/// password stays inside the local settings store only; nothing ever
+/// prints or logs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SiteLogin {
+    pub host: String,
+    pub username: String,
+    pub password: String,
+}
+
+fn site_login_field_ok(s: &str) -> bool {
+    // Tabs cannot appear inside a field (the line is tab-split), so
+    // only control characters are dangerous here.
+    !s.is_empty() && s.len() <= 255 && !s.chars().any(char::is_control)
+}
+
+/// Parse the stored text; malformed lines are skipped (a hand-edited
+/// store file must never break startup).
+pub fn parse_site_logins(text: &str) -> Vec<SiteLogin> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() < 2 {
+            continue;
+        }
+        let host = parts[0].trim();
+        let username = parts[1].trim();
+        let password = parts.get(2).copied().unwrap_or("");
+        if !site_login_field_ok(host) || !site_login_field_ok(username) {
+            continue;
+        }
+        out.push(SiteLogin {
+            host: host.to_string(),
+            username: username.to_string(),
+            password: password.to_string(),
+        });
+    }
+    out
+}
+
+/// Serialise back to the store format (host, username, password).
+pub fn site_logins_to_text(logins: &[SiteLogin]) -> String {
+    logins
+        .iter()
+        .map(|l| format!("{}\t{}\t{}", l.host, l.username, l.password))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Find the login for a host: exact match first, then suffix match so
+/// "example.com" also serves "www.example.com" and "cdn.example.com".
+pub fn find_site_login<'a>(logins: &'a [SiteLogin], host: &str) -> Option<&'a SiteLogin> {
+    let host = host.trim().to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    logins
+        .iter()
+        .find(|l| l.host.to_ascii_lowercase() == host)
+        .or_else(|| {
+            logins.iter().find(|l| {
+                let saved = l.host.to_ascii_lowercase();
+                host.ends_with(&format!(".{saved}"))
+            })
+        })
+}
+
+#[cfg(test)]
+mod site_login_tests {
+    use super::*;
+
+    #[test]
+    fn round_trip_and_find() {
+        let logins = vec![
+            SiteLogin {
+                host: "example.com".into(),
+                username: "bob".into(),
+                password: "secret".into(),
+            },
+            SiteLogin {
+                host: "host.org".into(),
+                username: "ali".into(),
+                password: String::new(),
+            },
+        ];
+        let text = site_logins_to_text(&logins);
+        assert_eq!(parse_site_logins(&text), logins);
+        assert_eq!(
+            find_site_login(&logins, "example.com").unwrap().username,
+            "bob"
+        );
+        // Suffix match serves subdomains.
+        assert_eq!(
+            find_site_login(&logins, "www.example.com")
+                .unwrap()
+                .username,
+            "bob"
+        );
+        assert_eq!(find_site_login(&logins, "notexample.com"), None);
+        assert_eq!(find_site_login(&logins, ""), None);
+    }
+
+    #[test]
+    fn malformed_lines_are_skipped() {
+        let text = "badline\nhost\tonly-two\n\th\t\nhost3\tuser3\tpass3";
+        let out = parse_site_logins(text);
+        // "host<tab>only-two" is a valid passwordless login.
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert_eq!(out[0].host, "host");
+        assert_eq!(out[0].password, "");
+        assert_eq!(out[1].password, "pass3");
+    }
+
+    #[test]
+    fn control_characters_are_rejected() {
+        let text = "ho\u{0007}st\tuser";
+        assert!(parse_site_logins(text).is_empty());
+        let text2 = "host\tu\u{0001}ser";
+        assert!(parse_site_logins(text2).is_empty());
+    }
+}

@@ -34,11 +34,39 @@ function getSettings() {
 function setBadge(text, title) {
   try {
     chrome.action.setBadgeText({ text: text || "" });
+    if (text === "\u2715" && chrome.action.setBadgeBackgroundColor) {
+      chrome.action.setBadgeBackgroundColor({ color: "#C0392B" });
+    }
     if (title) chrome.action.setTitle({ title: title });
   } catch (e) {
     /* badge is cosmetic; never break capture over it */
   }
 }
+
+/* Owner behaviour: clicking the toolbar icon opens NO popup — it
+ * toggles capture. Disabled shows a cross badge; clicking again
+ * removes the cross and re-enables. State persists in storage. */
+function applyCaptureBadge(enabled) {
+  if (enabled) {
+    setBadge("", "Jubayer Download Manager — capture on, click to turn off");
+  } else {
+    setBadge("\u2715", "Jubayer Download Manager — capture off, click to turn on");
+  }
+}
+function refreshCaptureBadge() {
+  return getSettings().then(function (settings) {
+    applyCaptureBadge(settings.captureEnabled !== false);
+    return settings;
+  });
+}
+chrome.action.onClicked.addListener(function () {
+  getSettings().then(function (settings) {
+    var next = settings.captureEnabled === false;
+    chrome.storage.local.set({ captureEnabled: next }, function () {
+      applyCaptureBadge(next);
+    });
+  });
+});
 
 /* One short-lived native connection per message: simple, and the host
  * (jdm-msghost) spools the request even if the JDM window is closed. */
@@ -85,11 +113,14 @@ function sendToHost(message) {
 function pingHost() {
   return sendToHost(P.makePing()).then(
     function (reply) {
-      setBadge("", "Jubayer Download Manager — connected");
+      refreshCaptureBadge();
       return { connected: true, hostVersion: reply.hostVersion || "" };
     },
     function (err) {
-      setBadge("!", "Jubayer Download Manager — app not reachable");
+      getSettings().then(function (settings) {
+        if (settings.captureEnabled === false) applyCaptureBadge(false);
+        else setBadge("!", "Jubayer Download Manager — app not reachable");
+      });
       return { connected: false, error: String(err && err.message || err) };
     }
   );
@@ -132,7 +163,7 @@ chrome.downloads.onCreated.addListener(function (item) {
         chrome.downloads.cancel(item.id, function () {
           chrome.downloads.erase({ id: item.id }, function () {});
         });
-        setBadge("", "Jubayer Download Manager — connected");
+        refreshCaptureBadge();
       },
       function () {
         // JDM unreachable: leave the browser download completely alone.
@@ -164,10 +195,12 @@ function createMenus() {
 }
 chrome.runtime.onInstalled.addListener(function () {
   createMenus();
+  refreshCaptureBadge();
   pingHost();
 });
 chrome.runtime.onStartup.addListener(function () {
   createMenus();
+  refreshCaptureBadge();
   pingHost();
 });
 
@@ -195,7 +228,7 @@ chrome.contextMenus.onClicked.addListener(function (info, tab) {
   }
 });
 
-/* ---- Messages from content script and popup ---- */
+/* ---- Messages from content script ---- */
 chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
   if (!request || typeof request.kind !== "string") return false;
   var pageUrl = (sender.tab && sender.tab.url) || request.pageUrl;
