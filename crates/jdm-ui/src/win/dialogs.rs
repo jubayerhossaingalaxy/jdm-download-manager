@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use jdm_core::{format_eta, format_size, format_speed};
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F, D2D_SIZE_U};
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, D2D1_FACTORY_TYPE_SINGLE_THREADED,
@@ -20,20 +20,22 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_RENDER_TARGET_TYPE_DEFAULT,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect, PAINTSTRUCT,
+    BeginPaint, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect,
+    GetStockObject, InvalidateRect, LineTo, MoveToEx, Rectangle, SelectObject, SetBkMode,
+    SetTextColor, DT_LEFT, DT_SINGLELINE, DT_VCENTER, NULL_BRUSH, PAINTSTRUCT, PS_SOLID,
+    TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::{
-    BST_CHECKED, NMHDR, TCIF_TEXT, TCITEMW, TCM_GETCURSEL, TCM_INSERTITEMW, TCN_SELCHANGE,
-};
+use windows::Win32::UI::Controls::{SetWindowTheme, BST_CHECKED, DRAWITEMSTRUCT, ODS_SELECTED};
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::{
-    add_download_url, apply_theme, create_child, create_window_ex, ctl_color, download_snapshot,
-    message, palette, register_dialog_class, resume_download, save_scheduler, save_ui_settings,
-    scheduler_settings, send_msg, set_font, settings, state, stop_download, wide, MAIN_HWND,
+    add_download_url, apply_dark_titlebar, apply_theme, create_child, create_window_ex, ctl_color,
+    download_snapshot, message, palette, register_dialog_class, register_native_host,
+    resume_download, save_scheduler, save_ui_settings, scheduler_settings, send_msg, set_font,
+    settings, state, stop_download, wide, MAIN_HWND,
 };
 use crate::catalog::GenericDialogSpec;
 use crate::grabber::{extract_links, filter_links, looks_like_page, GrabberConfig};
@@ -43,10 +45,7 @@ use crate::settings::{
 };
 
 // Control IDs (main window uses 101-303).
-const ID_OPT_TAB: usize = 1000;
 const ID_OPT_OK: usize = 1001;
-const ID_OPT_APPLY: usize = 1002;
-const ID_OPT_CANCEL: usize = 1003;
 const ID_OPT_OPEN_SCHEDULER: usize = 1004;
 const ID_OPT_RESET: usize = 1005;
 // Options fields start at 1100 (see build_options_pages).
@@ -273,21 +272,34 @@ unsafe fn dialog_tail(
 }
 
 // ---------------------------------------------------------------------
-// Options dialog (tabbed)
+// Configuration dialog (owner reference 2026-12-29: two-row tabs,
+// General = Browser/System Integration). Own wording/assets; layout
+// measured from ~/workspace/user/media_library/image/image-9bbc6f2f.png
+// (467x562 screenshot): 4 tabs over 5, heading right, Restart row,
+// startup/clipboard checks, capture-browser checklist with scroll,
+// Add browser, Keys/Edit/Edit rows, OK + Help only.
 // ---------------------------------------------------------------------
 
-const OPT_TABS: [&str; 10] = [
+const OPT_TABS: [&str; 9] = [
+    "Proxy / Socks",
+    "Sites Logins",
+    "Dial Up / VPN",
+    "Sounds",
     "General",
+    "File types",
+    "Save to",
     "Downloads",
     "Connection",
-    "Browser",
-    "Categories",
-    "Scheduler",
-    "Proxy",
-    "Notifications",
-    "Appearance",
-    "Advanced",
 ];
+const OPT_TAB_GENERAL: usize = 4;
+const ID_OPT_TAB0: usize = 1300; // +0..8, two-row push-like tab strip
+const ID_OPT_RESTART: usize = 1006;
+const ID_OPT_ADD_BROWSER: usize = 1007;
+const ID_OPT_KEYS: usize = 1008;
+const ID_OPT_MENU_EDIT: usize = 1009;
+const ID_OPT_PANEL_EDIT: usize = 1010;
+const ID_OPT_HELP: usize = 1011;
+const ID_OPT_CLEAR_LOGINS: usize = 1012;
 // Field IDs, grouped by page.
 const F_START_WIN: usize = 1100;
 const F_MIN_TRAY: usize = 1101;
@@ -305,9 +317,6 @@ const F_FILE_TYPES: usize = 1115;
 const F_EXCLUDED: usize = 1116;
 const F_USER_AGENT: usize = 1120;
 const F_CONN_TYPE: usize = 1121;
-const F_CAP_CHROME: usize = 1130;
-const F_CAP_EDGE: usize = 1131;
-const F_CAP_FIREFOX: usize = 1132;
 const F_CAT_FOLDER0: usize = 1140; // +0..5
 const F_SCHED_ENABLED: usize = 1150;
 const F_PROXY_MODE: usize = 1160;
@@ -317,18 +326,103 @@ const F_TOAST_COMPLETE: usize = 1170;
 const F_TOAST_ERROR: usize = 1171;
 const F_DARK: usize = 1180;
 const F_UPDATES: usize = 1190;
+const F_VIDEO_CAPTURE: usize = 1200;
+const F_VIDEO_MIN: usize = 1201;
+const F_VIDEO_FORMATS: usize = 1202;
+const F_SOUND_COMPLETE: usize = 1210;
+const F_SOUND_ERROR: usize = 1211;
+const F_TIMED_ENABLED: usize = 1220;
+const F_TIMED_START: usize = 1221;
+const F_TIMED_STOP: usize = 1222;
+const F_TIMED_KBPS: usize = 1223;
+const F_TIPS: usize = 1230;
+const F_BROWSER_LIST: usize = 1240;
+const F_ADV_STATUS: usize = 1241;
+const F_SITE_LOGINS: usize = 1242;
+
+const BROWSER_NAMES: [&str; 7] = [
+    "Apple Safari",
+    "Google Chrome",
+    "Internet Explorer",
+    "Microsoft Edge",
+    "Microsoft Edge Legacy",
+    "Mozilla Firefox",
+    "Opera",
+];
+/// Checklist state (names + checked), rebuilt each time the dialog
+/// opens; custom browsers from settings are appended checked.
+static OPT_BROWSERS: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+/// Keys/Edit/Edit sub-dialog choices, applied on OK.
+#[derive(Clone)]
+struct OptPending {
+    hotkey_add: String,
+    hotkey_delete: bool,
+    context_menu: bool,
+    download_panel: bool,
+}
+static OPT_PENDING: Mutex<Option<OptPending>> = Mutex::new(None);
 
 pub unsafe fn show_options() {
     register_dialog_class(w!("JDMOptionsDialog"), Some(options_proc));
     register_dialog_class(w!("JDMOptionsPage"), Some(page_proc));
+    register_dialog_class(w!("JDMIntegrationIcon"), Some(integration_icon_proc));
     show_single(
         &OPTIONS_HWND,
         w!("JDMOptionsDialog"),
-        w!("Options"),
-        660,
-        540,
+        w!("Jubayer Download Manager Configuration"),
+        500,
+        625,
         build_options,
     );
+}
+
+unsafe fn paint_bg(hwnd: HWND, hdc: windows::Win32::Graphics::Gdi::HDC) {
+    let mut rc = RECT::default();
+    let _ = GetClientRect(hwnd, &mut rc);
+    let brush = CreateSolidBrush(COLORREF(Palette::colorref(palette().bg)));
+    FillRect(hdc, &rc, brush);
+    let _ = DeleteObject(brush);
+}
+
+/// Own-drawn integration icon: globe + download arrow (no copied art).
+unsafe extern "system" fn integration_icon_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_PAINT {
+        let mut ps = PAINTSTRUCT::default();
+        let hdc = BeginPaint(hwnd, &mut ps);
+        paint_bg(hwnd, hdc);
+        let pal = palette();
+        let pen = CreatePen(PS_SOLID, 2, COLORREF(Palette::colorref(pal.accent)));
+        let brush = CreateSolidBrush(COLORREF(Palette::colorref(pal.edit_bg)));
+        let old_pen = SelectObject(hdc, pen);
+        let old_brush = SelectObject(hdc, brush);
+        let _ = Ellipse(hdc, 2, 2, 34, 34);
+        let _ = MoveToEx(hdc, 18, 2, None);
+        let _ = LineTo(hdc, 18, 34);
+        let _ = MoveToEx(hdc, 2, 18, None);
+        let _ = LineTo(hdc, 34, 18);
+        let _ = SelectObject(hdc, old_pen);
+        let _ = SelectObject(hdc, old_brush);
+        let _ = DeleteObject(pen);
+        let _ = DeleteObject(brush);
+        // Green download arrow over the globe's lower right.
+        let arrow = CreatePen(PS_SOLID, 3, COLORREF(Palette::colorref(0x2FA85C)));
+        let old = SelectObject(hdc, arrow);
+        let _ = MoveToEx(hdc, 38, 14, None);
+        let _ = LineTo(hdc, 38, 30);
+        let _ = MoveToEx(hdc, 31, 24, None);
+        let _ = LineTo(hdc, 38, 31);
+        let _ = LineTo(hdc, 45, 24);
+        let _ = SelectObject(hdc, old);
+        let _ = DeleteObject(arrow);
+        let _ = EndPaint(hwnd, &ps);
+        return LRESULT(0);
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
 unsafe extern "system" fn page_proc(
@@ -337,19 +431,112 @@ unsafe extern "system" fn page_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if matches!(
-        msg,
-        WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORBTN | WM_CTLCOLORLISTBOX
-    ) {
-        return ctl_color(msg, wparam, lparam);
+    match msg {
+        WM_ERASEBKGND => {
+            paint_bg(hwnd, windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _));
+            LRESULT(1)
+        }
+        WM_DRAWITEM => {
+            draw_browser_item(&*(lparam.0 as *const DRAWITEMSTRUCT));
+            LRESULT(1)
+        }
+        WM_COMMAND => {
+            let id = wparam.0 & 0xffff;
+            let notify = (wparam.0 >> 16) & 0xffff;
+            if id == F_BROWSER_LIST && notify == LBN_SELCHANGE as usize {
+                toggle_browser_item();
+                return LRESULT(0);
+            }
+            if let Ok(parent) = GetParent(hwnd) {
+                return SendMessageW(parent, msg, wparam, lparam);
+            }
+            LRESULT(0)
+        }
+        _ if matches!(
+            msg,
+            WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORBTN | WM_CTLCOLORLISTBOX
+        ) =>
+        {
+            ctl_color(msg, wparam, lparam)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
-    // Forward button clicks (e.g. Open Scheduler) to the dialog.
-    if msg == WM_COMMAND {
-        if let Ok(parent) = GetParent(hwnd) {
-            return SendMessageW(parent, msg, wparam, lparam);
+}
+
+unsafe fn toggle_browser_item() {
+    let list = opt_ctrl(F_BROWSER_LIST);
+    let sel = send_msg(list, LB_GETCURSEL, None, None).0;
+    if sel < 0 {
+        return;
+    }
+    if let Ok(mut browsers) = OPT_BROWSERS.lock() {
+        if let Some(item) = browsers.get_mut(sel as usize) {
+            item.1 = !item.1;
         }
     }
-    DefWindowProcW(hwnd, msg, wparam, lparam)
+    let _ = InvalidateRect(list, None, true);
+}
+
+unsafe fn draw_browser_item(item: &DRAWITEMSTRUCT) {
+    if item.CtlID as usize != F_BROWSER_LIST || item.itemID == u32::MAX {
+        return;
+    }
+    let pal = palette();
+    let selected = item.itemState.0 & ODS_SELECTED.0 != 0;
+    let bg = if selected { pal.surface } else { pal.edit_bg };
+    let brush = CreateSolidBrush(COLORREF(Palette::colorref(bg)));
+    FillRect(item.hDC, &item.rcItem, brush);
+    let _ = DeleteObject(brush);
+    let (name, checked) = OPT_BROWSERS
+        .lock()
+        .ok()
+        .and_then(|b| b.get(item.itemID as usize).cloned())
+        .unwrap_or_default();
+    // Checkbox square + tick.
+    let box_rc = RECT {
+        left: item.rcItem.left + 6,
+        top: item.rcItem.top + 3,
+        right: item.rcItem.left + 19,
+        bottom: item.rcItem.top + 16,
+    };
+    let pen = CreatePen(PS_SOLID, 1, COLORREF(Palette::colorref(pal.muted)));
+    let old_pen = SelectObject(item.hDC, pen);
+    let hollow = GetStockObject(NULL_BRUSH);
+    let old_brush = SelectObject(item.hDC, hollow);
+    let _ = Rectangle(
+        item.hDC,
+        box_rc.left,
+        box_rc.top,
+        box_rc.right,
+        box_rc.bottom,
+    );
+    if checked {
+        let tick = CreatePen(PS_SOLID, 2, COLORREF(Palette::colorref(pal.accent)));
+        let prev = SelectObject(item.hDC, tick);
+        let _ = MoveToEx(item.hDC, box_rc.left + 2, box_rc.top + 7, None);
+        let _ = LineTo(item.hDC, box_rc.left + 5, box_rc.top + 10);
+        let _ = LineTo(item.hDC, box_rc.left + 11, box_rc.top + 2);
+        let _ = SelectObject(item.hDC, prev);
+        let _ = DeleteObject(tick);
+    }
+    let _ = SelectObject(item.hDC, old_pen);
+    let _ = SelectObject(item.hDC, old_brush);
+    let _ = DeleteObject(pen);
+    SetBkMode(item.hDC, TRANSPARENT);
+    SetTextColor(item.hDC, COLORREF(Palette::colorref(pal.text)));
+    let mut text = wide(&name);
+    let mut rc = RECT {
+        left: item.rcItem.left + 26,
+        top: item.rcItem.top + 2,
+        right: item.rcItem.right - 4,
+        bottom: item.rcItem.bottom,
+    };
+    let _ = DrawTextW(
+        item.hDC,
+        &mut text,
+        &mut rc,
+        DT_LEFT | DT_SINGLELINE | DT_VCENTER,
+    );
 }
 
 unsafe fn opt_register(id: usize, hwnd: HWND) {
@@ -368,32 +555,48 @@ unsafe fn opt_ctrl(id: usize) -> HWND {
 }
 
 unsafe fn build_options(hwnd: HWND) {
+    apply_dark_titlebar(hwnd);
     let s = settings();
-    let tab = ctrl(
-        hwnd,
-        w!("SysTabControl32"),
-        "",
-        WS_TABSTOP,
-        ID_OPT_TAB,
-        10,
-        10,
-        624,
-        440,
-    );
-    for (i, name) in OPT_TABS.iter().enumerate() {
-        let mut text = wide(name);
-        let item = TCITEMW {
-            mask: TCIF_TEXT,
-            pszText: windows::core::PWSTR(text.as_mut_ptr()),
-            ..Default::default()
-        };
-        send_msg(
-            tab,
-            TCM_INSERTITEMW,
-            Some(WPARAM(i)),
-            Some(LPARAM(&item as *const _ as isize)),
-        );
+    if let Ok(mut pending) = OPT_PENDING.lock() {
+        *pending = Some(OptPending {
+            hotkey_add: s.hotkey_add.clone(),
+            hotkey_delete: s.hotkey_delete,
+            context_menu: s.browser_context_menu,
+            download_panel: s.browser_download_panel,
+        });
     }
+    // Two-row tab strip, measured from the reference: 4 over 5.
+    for (i, name) in OPT_TABS.iter().enumerate() {
+        let (x, y, w) = if i < 4 {
+            (8 + i as i32 * 117, 8, 117)
+        } else {
+            (8 + (i - 4) as i32 * 93, 30, 93)
+        };
+        let tab = ctrl(
+            hwnd,
+            w!("BUTTON"),
+            name,
+            WINDOW_STYLE((BS_AUTOCHECKBOX | BS_PUSHLIKE) as u32) | WS_TABSTOP,
+            ID_OPT_TAB0 + i,
+            x,
+            y,
+            w,
+            22,
+        );
+        set_check(tab, i == OPT_TAB_GENERAL);
+    }
+    // Content frame under the tabs.
+    ctrl(
+        hwnd,
+        w!("BUTTON"),
+        "",
+        WINDOW_STYLE(BS_GROUPBOX as u32),
+        0,
+        8,
+        52,
+        468,
+        488,
+    );
     if let Ok(mut map) = OPT_CONTROLS.lock() {
         *map = Some(HashMap::new());
     }
@@ -403,11 +606,16 @@ unsafe fn build_options(hwnd: HWND) {
             WINDOW_EX_STYLE(0),
             w!("JDMOptionsPage"),
             PCWSTR::null(),
-            WS_CHILD | if i == 0 { WS_VISIBLE } else { WINDOW_STYLE(0) },
+            WS_CHILD
+                | if i == OPT_TAB_GENERAL {
+                    WS_VISIBLE
+                } else {
+                    WINDOW_STYLE(0)
+                },
             16,
-            42,
-            612,
-            400,
+            60,
+            452,
+            472,
             Some(hwnd),
             None,
             Some(hinstance()),
@@ -420,109 +628,335 @@ unsafe fn build_options(hwnd: HWND) {
     if let Ok(mut slot) = OPT_PAGES.lock() {
         *slot = pages;
     }
-    button(hwnd, "OK", ID_OPT_OK, 396, 462, 76);
-    button(hwnd, "Apply", ID_OPT_APPLY, 480, 462, 76);
-    button(hwnd, "Cancel", ID_OPT_CANCEL, 564, 462, 76);
+    // OK (default, accent in the reference) + Help, bottom right.
+    ctrl(
+        hwnd,
+        w!("BUTTON"),
+        "OK",
+        WINDOW_STYLE(BS_DEFPUSHBUTTON as u32) | WS_TABSTOP,
+        ID_OPT_OK,
+        308,
+        552,
+        80,
+        28,
+    );
+    ctrl(
+        hwnd,
+        w!("BUTTON"),
+        "Help",
+        WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP,
+        ID_OPT_HELP,
+        396,
+        552,
+        80,
+        28,
+    );
+}
+
+unsafe fn select_options_tab(sel: usize) {
+    if let Ok(pages) = OPT_PAGES.lock() {
+        for (i, raw) in pages.iter().enumerate() {
+            let page = HWND(*raw as *mut _);
+            let _ = ShowWindow(page, if i == sel { SW_SHOW } else { SW_HIDE });
+        }
+    }
+    // Keep exactly one tab pressed. Tabs are dialog children, so
+    // GetDlgItem on the dialog reaches them.
+    let dialog = HWND(OPTIONS_HWND.load(Ordering::Relaxed) as *mut _);
+    for i in 0..OPT_TABS.len() {
+        set_check(dlg_item(dialog, ID_OPT_TAB0 + i), i == sel);
+    }
+}
+
+unsafe fn build_general_page(page: HWND, s: &UiSettings) {
+    // Heading right-aligned, as in the reference.
+    ctrl(
+        page,
+        w!("STATIC"),
+        "Browser/System Integration",
+        WINDOW_STYLE(2), // SS_RIGHT
+        0,
+        172,
+        2,
+        272,
+        20,
+    );
+    ctrl(
+        page,
+        w!("JDMIntegrationIcon"),
+        "",
+        WINDOW_STYLE(0),
+        0,
+        8,
+        24,
+        48,
+        38,
+    );
+    let status = ctrl(
+        page,
+        w!("STATIC"),
+        if s.advanced_browser_integration {
+            "Advanced browser integration is enabled"
+        } else {
+            "Advanced browser integration is disabled"
+        },
+        WINDOW_STYLE(1), // SS_CENTER
+        F_ADV_STATUS,
+        64,
+        64,
+        284,
+        20,
+    );
+    opt_register(F_ADV_STATUS, status);
+    ctrl(
+        page,
+        w!("BUTTON"),
+        "Restart",
+        WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP,
+        ID_OPT_RESTART,
+        356,
+        58,
+        88,
+        28,
+    );
+    opt_register(
+        F_START_WIN,
+        check(
+            page,
+            "Launch Jubayer Download Manager on startup",
+            F_START_WIN,
+            8,
+            96,
+            436,
+        ),
+    );
+    opt_register(
+        F_CLIPBOARD,
+        check(
+            page,
+            "Automatically start downloading of URLs placed to clipboard",
+            F_CLIPBOARD,
+            8,
+            120,
+            436,
+        ),
+    );
+    set_check(opt_ctrl(F_START_WIN), s.start_with_windows);
+    set_check(opt_ctrl(F_CLIPBOARD), s.capture_clipboard);
+    // Capture checklist in a group box, with its own scrollbar.
+    ctrl(
+        page,
+        w!("BUTTON"),
+        "Capture downloads from the following browsers:",
+        WINDOW_STYLE(BS_GROUPBOX as u32),
+        0,
+        8,
+        150,
+        436,
+        190,
+    );
+    let mut browsers: Vec<(String, bool)> = vec![
+        (BROWSER_NAMES[0].into(), s.capture_safari),
+        (BROWSER_NAMES[1].into(), s.capture_chrome),
+        (BROWSER_NAMES[2].into(), s.capture_ie),
+        (BROWSER_NAMES[3].into(), s.capture_edge),
+        (BROWSER_NAMES[4].into(), s.capture_edge_legacy),
+        (BROWSER_NAMES[5].into(), s.capture_firefox),
+        (BROWSER_NAMES[6].into(), s.capture_opera),
+    ];
+    for name in s.custom_browsers.split(';').map(str::trim) {
+        if !name.is_empty() {
+            browsers.push((name.to_string(), true));
+        }
+    }
+    let list = ctrl(
+        page,
+        w!("LISTBOX"),
+        "",
+        WS_BORDER
+            | WS_TABSTOP
+            | WS_VSCROLL
+            | WINDOW_STYLE((LBS_OWNERDRAWFIXED | LBS_NOTIFY) as u32),
+        F_BROWSER_LIST,
+        18,
+        172,
+        416,
+        158,
+    );
+    opt_register(F_BROWSER_LIST, list);
+    let _ = SetWindowTheme(
+        list,
+        if Palette::theme_is_dark(s.theme) {
+            w!("DarkMode_Explorer")
+        } else {
+            w!("Explorer")
+        },
+        PCWSTR::null(),
+    );
+    send_msg(list, LB_SETITEMHEIGHT, Some(WPARAM(0)), Some(LPARAM(20)));
+    for (name, _) in &browsers {
+        let t = wide(name);
+        send_msg(list, LB_ADDSTRING, None, Some(LPARAM(t.as_ptr() as isize)));
+    }
+    if let Ok(mut slot) = OPT_BROWSERS.lock() {
+        *slot = browsers;
+    }
+    ctrl(
+        page,
+        w!("BUTTON"),
+        "Add browser...",
+        WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP,
+        ID_OPT_ADD_BROWSER,
+        336,
+        348,
+        108,
+        28,
+    );
+    label(
+        page,
+        "Customize keys to prevent or force downloading with JDM",
+        8,
+        388,
+        340,
+    );
+    ctrl(
+        page,
+        w!("BUTTON"),
+        "Keys...",
+        WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP,
+        ID_OPT_KEYS,
+        356,
+        382,
+        88,
+        28,
+    );
+    label(
+        page,
+        "Customize JDM menu items in context menu of browsers",
+        8,
+        420,
+        340,
+    );
+    ctrl(
+        page,
+        w!("BUTTON"),
+        "Edit...",
+        WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP,
+        ID_OPT_MENU_EDIT,
+        356,
+        414,
+        88,
+        28,
+    );
+    label(
+        page,
+        "Customize JDM Download panels in browsers",
+        8,
+        452,
+        340,
+    );
+    ctrl(
+        page,
+        w!("BUTTON"),
+        "Edit...",
+        WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP,
+        ID_OPT_PANEL_EDIT,
+        356,
+        446,
+        88,
+        28,
+    );
 }
 
 unsafe fn build_options_page(page: HWND, index: usize, s: &UiSettings) {
     let x = 16;
     match index {
-        0 => {
-            // General
+        4 => build_general_page(page, s),
+        5 => {
+            // File types
+            label(page, "File types to capture (space separated):", x, 16, 420);
             opt_register(
-                F_START_WIN,
+                F_FILE_TYPES,
+                edit(page, &s.file_types, F_FILE_TYPES, x, 40, 420),
+            );
+            label(page, "Never capture these types:", x, 80, 420);
+            opt_register(
+                F_EXCLUDED,
+                edit(page, &s.excluded_types, F_EXCLUDED, x, 104, 420),
+            );
+            opt_register(
+                F_VIDEO_CAPTURE,
                 check(
                     page,
-                    "Start JDM when Windows starts",
-                    F_START_WIN,
+                    "Capture video downloads from browsers",
+                    F_VIDEO_CAPTURE,
                     x,
-                    14,
+                    148,
                     420,
                 ),
             );
+            set_check(opt_ctrl(F_VIDEO_CAPTURE), s.video_capture);
+            label(page, "Minimum video size (MB):", x, 184, 260);
             opt_register(
-                F_MIN_TRAY,
-                check(page, "Minimize to tray icon", F_MIN_TRAY, x, 46, 320),
-            );
-            opt_register(
-                F_CLOSE_TRAY,
-                check(
+                F_VIDEO_MIN,
+                edit(
                     page,
-                    "Close button hides JDM to tray (Exit from tray menu quits)",
-                    F_CLOSE_TRAY,
-                    x,
-                    78,
-                    520,
-                ),
-            );
-            opt_register(
-                F_CONFIRM_DEL,
-                check(
-                    page,
-                    "Ask before deleting a download",
-                    F_CONFIRM_DEL,
-                    x,
-                    110,
-                    380,
-                ),
-            );
-            opt_register(
-                F_SOUNDS,
-                check(
-                    page,
-                    "Play sounds on download events",
-                    F_SOUNDS,
-                    x,
-                    142,
-                    380,
-                ),
-            );
-            opt_register(
-                F_CLIPBOARD,
-                check(
-                    page,
-                    "Watch clipboard for download links",
-                    F_CLIPBOARD,
-                    x,
-                    174,
-                    420,
-                ),
-            );
-            label(page, "Language:", x, 214, 90);
-            opt_register(
-                F_LANGUAGE,
-                combo(
-                    page,
-                    &["English", "বাংলা"],
-                    if s.language == "বাংলা" {
-                        1
-                    } else {
-                        0
-                    },
-                    F_LANGUAGE,
-                    x + 96,
-                    210,
+                    &s.video_min_mb.to_string(),
+                    F_VIDEO_MIN,
+                    x + 270,
                     180,
+                    80,
                 ),
             );
-            label_h(
-                page,
-                "(Interface translation arrives with the language pack; choice is saved now.)",
-                x,
-                248,
-                560,
-                36,
+            label(page, "Video formats (space separated):", x, 224, 420);
+            opt_register(
+                F_VIDEO_FORMATS,
+                edit(page, &s.video_formats, F_VIDEO_FORMATS, x, 248, 420),
             );
-            set_check(opt_ctrl(F_START_WIN), s.start_with_windows);
-            set_check(opt_ctrl(F_MIN_TRAY), s.minimize_to_tray);
-            set_check(opt_ctrl(F_CLOSE_TRAY), s.close_to_tray);
-            set_check(opt_ctrl(F_CONFIRM_DEL), s.confirm_delete);
-            set_check(opt_ctrl(F_SOUNDS), s.play_sounds);
-            set_check(opt_ctrl(F_CLIPBOARD), s.capture_clipboard);
         }
-        1 => {
-            // Downloads (includes File Types)
+        6 => {
+            // Save to
+            label(
+                page,
+                "Default download folder (empty = Downloads\\JDM):",
+                x,
+                16,
+                420,
+            );
+            opt_register(
+                F_FOLDER,
+                edit(page, &s.download_folder, F_FOLDER, x, 40, 420),
+            );
+            label(
+                page,
+                "Save folder per category (empty = default folder):",
+                x,
+                80,
+                420,
+            );
+            let app = state();
+            for (i, name) in CATEGORY_NAMES.iter().enumerate() {
+                let y = 112 + i as i32 * 40;
+                label(page, name, x, y + 3, 110);
+                let saved = app
+                    .store
+                    .lock()
+                    .ok()
+                    .and_then(|store| {
+                        store
+                            .get_setting(&format!("cat.folder.{name}"))
+                            .ok()
+                            .flatten()
+                    })
+                    .unwrap_or_default();
+                opt_register(
+                    F_CAT_FOLDER0 + i,
+                    edit(page, &saved, F_CAT_FOLDER0 + i, x + 120, y, 300),
+                );
+            }
+        }
+        7 => {
+            // Downloads
             label(page, "Default connections per download (1-32):", x, 16, 300);
             opt_register(
                 F_CONNECTIONS,
@@ -547,7 +981,6 @@ unsafe fn build_options_page(page: HWND, index: usize, s: &UiSettings) {
                     90,
                 ),
             );
-            label(page, "(enforced by the engine)", x + 410, 52, 200);
             label(page, "Retry count on error:", x, 88, 300);
             opt_register(
                 F_RETRY,
@@ -565,115 +998,35 @@ unsafe fn build_options_page(page: HWND, index: usize, s: &UiSettings) {
                     70,
                 ),
             );
-            label(
-                page,
-                "Default download folder (empty = Downloads\\JDM):",
-                x,
-                164,
-                560,
-            );
             opt_register(
-                F_FOLDER,
-                edit(page, &s.download_folder, F_FOLDER, x, 188, 570),
-            );
-            label(
-                page,
-                "File types to capture (space separated):",
-                x,
-                228,
-                560,
-            );
-            opt_register(
-                F_FILE_TYPES,
-                edit(page, &s.file_types, F_FILE_TYPES, x, 252, 570),
-            );
-            label(page, "Never capture these types:", x, 292, 560);
-            opt_register(
-                F_EXCLUDED,
-                edit(page, &s.excluded_types, F_EXCLUDED, x, 316, 570),
-            );
-        }
-        2 => {
-            // Connection
-            label(page, "Connection type:", x, 16, 160);
-            opt_register(
-                F_CONN_TYPE,
-                combo(
+                F_CONFIRM_DEL,
+                check(
                     page,
-                    &["LAN / Broadband", "Metered connection", "Dial-up / VPN"],
-                    s.connection_type as usize,
-                    F_CONN_TYPE,
-                    x + 170,
-                    12,
-                    220,
+                    "Ask before deleting a download",
+                    F_CONFIRM_DEL,
+                    x,
+                    164,
+                    420,
                 ),
             );
-            label(page, "User-Agent (empty = JDM default):", x, 56, 400);
             opt_register(
-                F_USER_AGENT,
-                edit(page, &s.user_agent, F_USER_AGENT, x, 80, 570),
-            );
-            label(page, "Proxy settings are on the Proxy tab.", x, 124, 420);
-        }
-        3 => {
-            // Browser integration
-            label(page, "Capture downloads from these browsers:", x, 14, 480);
-            opt_register(
-                F_CAP_CHROME,
-                check(page, "Google Chrome", F_CAP_CHROME, x, 46, 260),
+                F_MIN_TRAY,
+                check(page, "Minimize to tray icon", F_MIN_TRAY, x, 196, 420),
             );
             opt_register(
-                F_CAP_EDGE,
-                check(page, "Microsoft Edge", F_CAP_EDGE, x, 78, 260),
+                F_CLOSE_TRAY,
+                check(
+                    page,
+                    "Close button hides JDM to tray (Exit from tray menu quits)",
+                    F_CLOSE_TRAY,
+                    x,
+                    228,
+                    420,
+                ),
             );
-            opt_register(
-                F_CAP_FIREFOX,
-                check(page, "Mozilla Firefox", F_CAP_FIREFOX, x, 110, 260),
-            );
-            label_h(
-                page,
-                "(Choices are saved now; extension capture is wired in the browser unit.)",
-                x,
-                150,
-                580,
-                36,
-            );
-            set_check(opt_ctrl(F_CAP_CHROME), s.capture_chrome);
-            set_check(opt_ctrl(F_CAP_EDGE), s.capture_edge);
-            set_check(opt_ctrl(F_CAP_FIREFOX), s.capture_firefox);
-        }
-        4 => {
-            // Categories / Save To
-            label(
-                page,
-                "Save folder per category (empty = default folder):",
-                x,
-                12,
-                560,
-            );
-            let app = state();
-            for (i, name) in CATEGORY_NAMES.iter().enumerate() {
-                let y = 44 + i as i32 * 40;
-                label(page, name, x, y + 3, 110);
-                let saved = app
-                    .store
-                    .lock()
-                    .ok()
-                    .and_then(|store| {
-                        store
-                            .get_setting(&format!("cat.folder.{name}"))
-                            .ok()
-                            .flatten()
-                    })
-                    .unwrap_or_default();
-                opt_register(
-                    F_CAT_FOLDER0 + i,
-                    edit(page, &saved, F_CAT_FOLDER0 + i, x + 120, y, 450),
-                );
-            }
-        }
-        5 => {
-            // Scheduler summary
+            set_check(opt_ctrl(F_CONFIRM_DEL), s.confirm_delete);
+            set_check(opt_ctrl(F_MIN_TRAY), s.minimize_to_tray);
+            set_check(opt_ctrl(F_CLOSE_TRAY), s.close_to_tray);
             let sched = scheduler_settings();
             opt_register(
                 F_SCHED_ENABLED,
@@ -682,30 +1035,88 @@ unsafe fn build_options_page(page: HWND, index: usize, s: &UiSettings) {
                     "Enable scheduler (start/stop the queue automatically)",
                     F_SCHED_ENABLED,
                     x,
-                    16,
-                    520,
+                    268,
+                    420,
                 ),
             );
             set_check(opt_ctrl(F_SCHED_ENABLED), sched.enabled);
+            button(
+                page,
+                "Open Scheduler...",
+                ID_OPT_OPEN_SCHEDULER,
+                x,
+                300,
+                180,
+            );
+            button(
+                page,
+                "Reset all settings to defaults",
+                ID_OPT_RESET,
+                x,
+                344,
+                260,
+            );
+        }
+        8 => {
+            // Connection
+            label(page, "User-Agent (empty = JDM default):", x, 16, 420);
+            opt_register(
+                F_USER_AGENT,
+                edit(page, &s.user_agent, F_USER_AGENT, x, 40, 420),
+            );
+            label(page, "Language:", x, 88, 90);
+            opt_register(
+                F_LANGUAGE,
+                combo(
+                    page,
+                    &["English", "বাংলা"],
+                    if s.language == "বাংলা" {
+                        1
+                    } else {
+                        0
+                    },
+                    F_LANGUAGE,
+                    x + 96,
+                    84,
+                    180,
+                ),
+            );
+            opt_register(F_DARK, check(page, "Dark mode", F_DARK, x, 128, 220));
+            set_check(opt_ctrl(F_DARK), s.dark_mode);
             label(
                 page,
-                &format!(
-                    "Start {}  |  Stop {}  |  Max parallel {}",
-                    format_time_hhmm(sched.start_minute),
-                    sched
-                        .stop_minute
-                        .map(format_time_hhmm)
-                        .unwrap_or_else(|| "never".into()),
-                    sched.max_parallel
-                ),
+                "Theme variants live under View > Theme; this toggle switches brightness.",
                 x,
-                54,
-                560,
+                156,
+                420,
             );
-            button(page, "Open Scheduler...", ID_OPT_OPEN_SCHEDULER, x, 90, 180);
+            opt_register(
+                F_TIPS,
+                check(page, "Show Tip of the Day on startup", F_TIPS, x, 196, 420),
+            );
+            set_check(opt_ctrl(F_TIPS), s.show_tips);
+            opt_register(
+                F_UPDATES,
+                check(
+                    page,
+                    "Check for updates automatically",
+                    F_UPDATES,
+                    x,
+                    228,
+                    420,
+                ),
+            );
+            set_check(opt_ctrl(F_UPDATES), s.check_updates);
+            label(
+                page,
+                &format!("Jubayer Download Manager v{}", jdm_core::VERSION),
+                x,
+                268,
+                420,
+            );
         }
-        6 => {
-            // Proxy
+        0 => {
+            // Proxy / Socks
             label(page, "Proxy mode:", x, 16, 120);
             opt_register(
                 F_PROXY_MODE,
@@ -722,7 +1133,7 @@ unsafe fn build_options_page(page: HWND, index: usize, s: &UiSettings) {
             label(page, "Proxy host:", x, 56, 120);
             opt_register(
                 F_PROXY_HOST,
-                edit(page, &s.proxy_host, F_PROXY_HOST, x + 130, 52, 300),
+                edit(page, &s.proxy_host, F_PROXY_HOST, x + 130, 52, 290),
             );
             label(page, "Proxy port:", x, 92, 120);
             opt_register(
@@ -741,11 +1152,149 @@ unsafe fn build_options_page(page: HWND, index: usize, s: &UiSettings) {
                 "(Manual or system proxy is used for downloads.)",
                 x,
                 132,
-                560,
+                420,
             );
         }
-        7 => {
-            // Notifications
+        1 => {
+            // Sites Logins: session-only, usernames listed, never saved.
+            label(
+                page,
+                "Site logins kept for this session only (host — username):",
+                x,
+                16,
+                420,
+            );
+            let app = state();
+            let mut logins: Vec<String> = app
+                .session_auth
+                .lock()
+                .map(|map| {
+                    map.iter()
+                        .map(|(host, cred)| format!("{host} — {}", cred.username))
+                        .collect()
+                })
+                .unwrap_or_default();
+            logins.sort();
+            let text = if logins.is_empty() {
+                "No site logins in this session.\r\nWhen a site or proxy asks for a username and password, JDM keeps it for this session only and lists it here.".to_string()
+            } else {
+                logins.join("\r\n")
+            };
+            let list = ctrl(
+                page,
+                w!("EDIT"),
+                &text,
+                WS_BORDER
+                    | WS_VSCROLL
+                    | WINDOW_STYLE((ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32),
+                F_SITE_LOGINS,
+                x,
+                44,
+                420,
+                200,
+            );
+            opt_register(F_SITE_LOGINS, list);
+            button(
+                page,
+                "Clear session logins",
+                ID_OPT_CLEAR_LOGINS,
+                x,
+                260,
+                200,
+            );
+        }
+        2 => {
+            // Dial Up / VPN
+            label(page, "Connection type:", x, 16, 160);
+            opt_register(
+                F_CONN_TYPE,
+                combo(
+                    page,
+                    &["LAN / Broadband", "Metered connection", "Dial-up / VPN"],
+                    s.connection_type as usize,
+                    F_CONN_TYPE,
+                    x + 170,
+                    12,
+                    220,
+                ),
+            );
+            opt_register(
+                F_TIMED_ENABLED,
+                check(
+                    page,
+                    "Limit speed during set hours (timed limit)",
+                    F_TIMED_ENABLED,
+                    x,
+                    60,
+                    420,
+                ),
+            );
+            set_check(opt_ctrl(F_TIMED_ENABLED), s.timed_limit_enabled);
+            label(page, "Limit starts (HH:MM):", x, 96, 220);
+            opt_register(
+                F_TIMED_START,
+                edit(
+                    page,
+                    &format_time_hhmm(s.timed_limit_start),
+                    F_TIMED_START,
+                    x + 230,
+                    92,
+                    80,
+                ),
+            );
+            label(page, "Limit ends (HH:MM):", x, 132, 220);
+            opt_register(
+                F_TIMED_STOP,
+                edit(
+                    page,
+                    &format_time_hhmm(s.timed_limit_stop),
+                    F_TIMED_STOP,
+                    x + 230,
+                    128,
+                    80,
+                ),
+            );
+            label(page, "Timed speed limit KB/s:", x, 168, 220);
+            opt_register(
+                F_TIMED_KBPS,
+                edit(
+                    page,
+                    &s.timed_limit_kbps.to_string(),
+                    F_TIMED_KBPS,
+                    x + 230,
+                    164,
+                    90,
+                ),
+            );
+        }
+        _ => {
+            // Sounds
+            opt_register(
+                F_SOUNDS,
+                check(page, "Play sounds on download events", F_SOUNDS, x, 16, 420),
+            );
+            opt_register(
+                F_SOUND_COMPLETE,
+                check(
+                    page,
+                    "Sound when a download completes",
+                    F_SOUND_COMPLETE,
+                    x,
+                    48,
+                    420,
+                ),
+            );
+            opt_register(
+                F_SOUND_ERROR,
+                check(
+                    page,
+                    "Sound when a download fails",
+                    F_SOUND_ERROR,
+                    x,
+                    80,
+                    420,
+                ),
+            );
             opt_register(
                 F_TOAST_COMPLETE,
                 check(
@@ -753,8 +1302,8 @@ unsafe fn build_options_page(page: HWND, index: usize, s: &UiSettings) {
                     "Show tray notification when a download completes",
                     F_TOAST_COMPLETE,
                     x,
-                    16,
-                    520,
+                    124,
+                    420,
                 ),
             );
             opt_register(
@@ -764,61 +1313,15 @@ unsafe fn build_options_page(page: HWND, index: usize, s: &UiSettings) {
                     "Show tray notification when a download fails",
                     F_TOAST_ERROR,
                     x,
-                    48,
-                    520,
-                ),
-            );
-            set_check(opt_ctrl(F_TOAST_COMPLETE), s.toast_on_complete);
-            set_check(opt_ctrl(F_TOAST_ERROR), s.toast_on_error);
-        }
-        8 => {
-            // Appearance
-            opt_register(F_DARK, check(page, "Dark mode", F_DARK, x, 16, 220));
-            set_check(opt_ctrl(F_DARK), s.dark_mode);
-            label(
-                page,
-                "Applies on OK/Apply. You can also toggle it from the View menu.",
-                x,
-                52,
-                560,
-            );
-            label(
-                page,
-                "Toolbar buttons keep the native Windows look in both modes.",
-                x,
-                78,
-                560,
-            );
-        }
-        _ => {
-            // Advanced
-            opt_register(
-                F_UPDATES,
-                check(
-                    page,
-                    "Check for updates automatically",
-                    F_UPDATES,
-                    x,
-                    16,
+                    156,
                     420,
                 ),
             );
-            set_check(opt_ctrl(F_UPDATES), s.check_updates);
-            label(
-                page,
-                &format!("Jubayer Download Manager v{}", jdm_core::VERSION),
-                x,
-                54,
-                480,
-            );
-            button(
-                page,
-                "Reset all settings to defaults",
-                ID_OPT_RESET,
-                x,
-                90,
-                260,
-            );
+            set_check(opt_ctrl(F_SOUNDS), s.play_sounds);
+            set_check(opt_ctrl(F_SOUND_COMPLETE), s.sound_on_complete);
+            set_check(opt_ctrl(F_SOUND_ERROR), s.sound_on_error);
+            set_check(opt_ctrl(F_TOAST_COMPLETE), s.toast_on_complete);
+            set_check(opt_ctrl(F_TOAST_ERROR), s.toast_on_error);
         }
     }
 }
@@ -826,6 +1329,16 @@ unsafe fn build_options_page(page: HWND, index: usize, s: &UiSettings) {
 unsafe fn read_options() -> UiSettings {
     let old = settings();
     let num = |id: usize, fallback: u32| get_text(opt_ctrl(id)).parse().unwrap_or(fallback);
+    let browsers = OPT_BROWSERS.lock().map(|b| b.clone()).unwrap_or_default();
+    let capture = |i: usize, fallback: bool| browsers.get(i).map(|item| item.1).unwrap_or(fallback);
+    let custom_browsers = browsers
+        .iter()
+        .skip(BROWSER_NAMES.len())
+        .filter(|item| item.1)
+        .map(|item| item.0.clone())
+        .collect::<Vec<_>>()
+        .join(";");
+    let pending = OPT_PENDING.lock().ok().and_then(|p| p.clone());
     UiSettings {
         start_with_windows: get_check(opt_ctrl(F_START_WIN)),
         minimize_to_tray: get_check(opt_ctrl(F_MIN_TRAY)),
@@ -849,9 +1362,23 @@ unsafe fn read_options() -> UiSettings {
         connection_type: send_msg(opt_ctrl(F_CONN_TYPE), CB_GETCURSEL, None, None)
             .0
             .max(0) as u32,
-        capture_chrome: get_check(opt_ctrl(F_CAP_CHROME)),
-        capture_edge: get_check(opt_ctrl(F_CAP_EDGE)),
-        capture_firefox: get_check(opt_ctrl(F_CAP_FIREFOX)),
+        capture_safari: capture(0, old.capture_safari),
+        capture_chrome: capture(1, old.capture_chrome),
+        capture_ie: capture(2, old.capture_ie),
+        capture_edge: capture(3, old.capture_edge),
+        capture_edge_legacy: capture(4, old.capture_edge_legacy),
+        capture_firefox: capture(5, old.capture_firefox),
+        capture_opera: capture(6, old.capture_opera),
+        custom_browsers,
+        advanced_browser_integration: old.advanced_browser_integration,
+        browser_context_menu: pending
+            .as_ref()
+            .map(|p| p.context_menu)
+            .unwrap_or(old.browser_context_menu),
+        browser_download_panel: pending
+            .as_ref()
+            .map(|p| p.download_panel)
+            .unwrap_or(old.browser_download_panel),
         toast_on_complete: get_check(opt_ctrl(F_TOAST_COMPLETE)),
         toast_on_error: get_check(opt_ctrl(F_TOAST_ERROR)),
         dark_mode: get_check(opt_ctrl(F_DARK)),
@@ -871,20 +1398,26 @@ unsafe fn read_options() -> UiSettings {
             "English".into()
         },
         check_updates: get_check(opt_ctrl(F_UPDATES)),
-        show_tips: old.show_tips,
-        // Phase 4 fields are edited by their own catalog dialogs;
-        // Options must not reset them.
-        sound_on_complete: old.sound_on_complete,
-        sound_on_error: old.sound_on_error,
-        hotkey_add: old.hotkey_add.clone(),
-        hotkey_delete: old.hotkey_delete,
-        video_capture: old.video_capture,
-        video_min_mb: old.video_min_mb,
-        video_formats: old.video_formats.clone(),
-        timed_limit_enabled: old.timed_limit_enabled,
-        timed_limit_start: old.timed_limit_start,
-        timed_limit_stop: old.timed_limit_stop,
-        timed_limit_kbps: old.timed_limit_kbps,
+        show_tips: get_check(opt_ctrl(F_TIPS)),
+        sound_on_complete: get_check(opt_ctrl(F_SOUND_COMPLETE)),
+        sound_on_error: get_check(opt_ctrl(F_SOUND_ERROR)),
+        hotkey_add: pending
+            .as_ref()
+            .map(|p| p.hotkey_add.clone())
+            .unwrap_or_else(|| old.hotkey_add.clone()),
+        hotkey_delete: pending
+            .as_ref()
+            .map(|p| p.hotkey_delete)
+            .unwrap_or(old.hotkey_delete),
+        video_capture: get_check(opt_ctrl(F_VIDEO_CAPTURE)),
+        video_min_mb: num(F_VIDEO_MIN, old.video_min_mb),
+        video_formats: get_text(opt_ctrl(F_VIDEO_FORMATS)),
+        timed_limit_enabled: get_check(opt_ctrl(F_TIMED_ENABLED)),
+        timed_limit_start: parse_time_hhmm(&get_text(opt_ctrl(F_TIMED_START)))
+            .unwrap_or(old.timed_limit_start),
+        timed_limit_stop: parse_time_hhmm(&get_text(opt_ctrl(F_TIMED_STOP)))
+            .unwrap_or(old.timed_limit_stop),
+        timed_limit_kbps: num(F_TIMED_KBPS, old.timed_limit_kbps),
     }
     .sanitized()
 }
@@ -894,7 +1427,7 @@ unsafe fn apply_options() {
     if let Err(e) = save_ui_settings(new) {
         message(
             MAIN_HWND(),
-            "Options",
+            "Configuration",
             &format!("Settings saved, but the start-with-Windows entry could not be updated:\n{e}"),
         );
     }
@@ -914,6 +1447,159 @@ unsafe fn apply_options() {
     apply_theme();
 }
 
+unsafe fn yes_no(text: &str) -> Option<bool> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "yes" | "y" | "true" | "1" => Some(true),
+        "no" | "n" | "false" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+unsafe fn opt_add_browser(hwnd: HWND) {
+    let spec = GenericDialogSpec::new(
+        "Add browser",
+        "Type the browser name to add it to the capture list. It is saved when you press OK.",
+        &["Add", "Cancel"],
+    )
+    .with_fields(vec![crate::catalog::GenericField::new("Browser:", "")]);
+    let answer = show_generic(spec);
+    if answer.button != Some(0) {
+        return;
+    }
+    let name = answer.fields.first().cloned().unwrap_or_default();
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        message(hwnd, "Add browser", "Browser name cannot be empty.");
+        return;
+    }
+    let list = opt_ctrl(F_BROWSER_LIST);
+    let t = wide(&name);
+    send_msg(list, LB_ADDSTRING, None, Some(LPARAM(t.as_ptr() as isize)));
+    if let Ok(mut browsers) = OPT_BROWSERS.lock() {
+        browsers.push((name, true));
+    }
+    let _ = InvalidateRect(list, None, true);
+}
+
+unsafe fn opt_keys(hwnd: HWND) {
+    let pending = OPT_PENDING.lock().ok().and_then(|p| p.clone());
+    let Some(mut pending) = pending else { return };
+    let spec = GenericDialogSpec::new(
+        "Customize keys",
+        "Add-download hotkey is Ctrl + one letter (A-Z). Delete key removes the selected download (with confirmation) when enabled.",
+        &["Save", "Cancel"],
+    )
+    .with_fields(vec![
+        crate::catalog::GenericField::new("Ctrl + letter:", &pending.hotkey_add),
+        crate::catalog::GenericField::new(
+            "Delete key (yes/no):",
+            if pending.hotkey_delete { "yes" } else { "no" },
+        ),
+    ]);
+    let answer = show_generic(spec);
+    if answer.button != Some(0) {
+        return;
+    }
+    let letter = answer
+        .fields
+        .first()
+        .map(|f| f.trim().to_ascii_uppercase())
+        .unwrap_or_default();
+    if letter.len() != 1
+        || !letter
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic())
+    {
+        message(hwnd, "Customize keys", "Hotkey must be one letter A-Z.");
+        return;
+    }
+    let Some(delete) = answer.fields.get(1).and_then(|f| yes_no(f)) else {
+        message(
+            hwnd,
+            "Customize keys",
+            "Delete key choice must be yes or no.",
+        );
+        return;
+    };
+    pending.hotkey_add = letter;
+    pending.hotkey_delete = delete;
+    if let Ok(mut slot) = OPT_PENDING.lock() {
+        *slot = Some(pending);
+    }
+}
+
+unsafe fn opt_edit_toggle(hwnd: HWND, panel: bool) {
+    let pending = OPT_PENDING.lock().ok().and_then(|p| p.clone());
+    let Some(mut pending) = pending else { return };
+    let (title, body, current) = if panel {
+        (
+            "Download panels",
+            "Show the JDM download panel in browsers when media is found?",
+            pending.download_panel,
+        )
+    } else {
+        (
+            "Browser context menu",
+            "Show JDM menu items in the browser context menu?",
+            pending.context_menu,
+        )
+    };
+    let spec = GenericDialogSpec::new(title, body, &["Save", "Cancel"]).with_fields(vec![
+        crate::catalog::GenericField::new("Enabled (yes/no):", if current { "yes" } else { "no" }),
+    ]);
+    let answer = show_generic(spec);
+    if answer.button != Some(0) {
+        return;
+    }
+    let Some(value) = answer.fields.first().and_then(|f| yes_no(f)) else {
+        message(hwnd, title, "Choice must be yes or no.");
+        return;
+    };
+    if panel {
+        pending.download_panel = value;
+    } else {
+        pending.context_menu = value;
+    }
+    if let Ok(mut slot) = OPT_PENDING.lock() {
+        *slot = Some(pending);
+    }
+}
+
+unsafe fn opt_help(hwnd: HWND) {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_default();
+    let candidates = [
+        exe_dir.join("jdm.html"),
+        exe_dir.join("help").join("jdm.html"),
+        std::path::PathBuf::from("resources/help/jdm.html"),
+    ];
+    for path in &candidates {
+        if path.exists() {
+            let target = wide(&path.to_string_lossy());
+            let verb = wide("open");
+            let result = ShellExecuteW(
+                hwnd,
+                PCWSTR(verb.as_ptr()),
+                PCWSTR(target.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+            if result.0 as isize > 32 {
+                return;
+            }
+        }
+    }
+    message(
+        hwnd,
+        "Help",
+        "JDM help file (jdm.html) was not found beside JDM.exe.",
+    );
+}
+
 unsafe extern "system" fn options_proc(
     hwnd: HWND,
     msg: u32,
@@ -921,28 +1607,50 @@ unsafe extern "system" fn options_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
-        WM_NOTIFY => {
-            let hdr = &*(lparam.0 as *const NMHDR);
-            if hdr.idFrom == ID_OPT_TAB && hdr.code == TCN_SELCHANGE {
-                let sel = send_msg(hdr.hwndFrom, TCM_GETCURSEL, None, None).0;
-                if let Ok(pages) = OPT_PAGES.lock() {
-                    for (i, raw) in pages.iter().enumerate() {
-                        let page = HWND(*raw as *mut _);
-                        let _ = ShowWindow(page, if i as isize == sel { SW_SHOW } else { SW_HIDE });
-                    }
-                }
-            }
-            LRESULT(0)
+        WM_ERASEBKGND => {
+            paint_bg(hwnd, windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _));
+            LRESULT(1)
+        }
+        WM_DRAWITEM => {
+            draw_browser_item(&*(lparam.0 as *const DRAWITEMSTRUCT));
+            LRESULT(1)
         }
         WM_COMMAND => {
-            match wparam.0 & 0xffff {
+            let id = wparam.0 & 0xffff;
+            match id {
                 ID_OPT_OK => {
                     apply_options();
                     let _ = SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
                 }
-                ID_OPT_APPLY => apply_options(),
-                ID_OPT_CANCEL => {
-                    let _ = SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                ID_OPT_HELP => opt_help(hwnd),
+                ID_OPT_RESTART => match register_native_host() {
+                    Ok(()) => {
+                        set_text(
+                            opt_ctrl(F_ADV_STATUS),
+                            "Advanced browser integration is enabled",
+                        );
+                        message(
+                            hwnd,
+                            "Browser integration",
+                            "Browser integration was restarted. Chrome, Edge and Firefox host registration is refreshed.",
+                        );
+                    }
+                    Err(e) => message(
+                        hwnd,
+                        "Browser integration",
+                        &format!("Restart failed:\n{e}"),
+                    ),
+                },
+                ID_OPT_ADD_BROWSER => opt_add_browser(hwnd),
+                ID_OPT_KEYS => opt_keys(hwnd),
+                ID_OPT_MENU_EDIT => opt_edit_toggle(hwnd, false),
+                ID_OPT_PANEL_EDIT => opt_edit_toggle(hwnd, true),
+                ID_OPT_CLEAR_LOGINS => {
+                    let app = state();
+                    if let Ok(mut map) = app.session_auth.lock() {
+                        map.clear();
+                    }
+                    set_text(opt_ctrl(F_SITE_LOGINS), "No site logins in this session.");
                 }
                 ID_OPT_OPEN_SCHEDULER => show_scheduler(),
                 ID_OPT_RESET => {
@@ -950,7 +1658,14 @@ unsafe extern "system" fn options_proc(
                     save_scheduler(SchedulerSettings::default());
                     apply_theme();
                     let _ = SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
-                    message(MAIN_HWND(), "Options", "Settings were reset to defaults.");
+                    message(
+                        MAIN_HWND(),
+                        "Configuration",
+                        "Settings were reset to defaults.",
+                    );
+                }
+                _ if (ID_OPT_TAB0..ID_OPT_TAB0 + OPT_TABS.len()).contains(&id) => {
+                    select_options_tab(id - ID_OPT_TAB0);
                 }
                 _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
             }

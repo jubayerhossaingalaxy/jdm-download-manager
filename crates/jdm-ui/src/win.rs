@@ -692,7 +692,7 @@ pub(crate) unsafe fn ctl_color(msg: u32, wparam: WPARAM, _lparam: LPARAM) -> LRE
     let pal = palette();
     let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
     SetTextColor(hdc, COLORREF(Palette::colorref(pal.text)));
-    let is_edit = msg == WM_CTLCOLOREDIT;
+    let is_edit = msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORLISTBOX;
     SetBkColor(
         hdc,
         COLORREF(Palette::colorref(if is_edit {
@@ -712,6 +712,23 @@ pub(crate) unsafe fn ctl_color(msg: u32, wparam: WPARAM, _lparam: LPARAM) -> LRE
 /// Apply the current palette to the main window and its controls.
 /// Honest scope: native toolbar buttons keep the Windows theme; the
 /// table, category list, title bar and dialogs recolour.
+pub(crate) unsafe fn apply_dark_titlebar(hwnd: HWND) {
+    if hwnd.is_invalid() {
+        return;
+    }
+    let flag: i32 = if Palette::theme_is_dark(settings().theme) {
+        1
+    } else {
+        0
+    };
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_USE_IMMERSIVE_DARK_MODE,
+        &flag as *const _ as *const core::ffi::c_void,
+        std::mem::size_of::<i32>() as u32,
+    );
+}
+
 pub(crate) unsafe fn apply_theme() {
     let pal = palette();
     let dark = Palette::theme_is_dark(settings().theme);
@@ -721,14 +738,7 @@ pub(crate) unsafe fn apply_theme() {
     if main.is_invalid() {
         return;
     }
-    // Immersive dark title bar (Windows 10 1809+; ignored elsewhere).
-    let flag: i32 = if dark { 1 } else { 0 };
-    let _ = DwmSetWindowAttribute(
-        main,
-        DWMWA_USE_IMMERSIVE_DARK_MODE,
-        &flag as *const _ as *const core::ffi::c_void,
-        std::mem::size_of::<i32>() as u32,
-    );
+    apply_dark_titlebar(main);
     let bg = Palette::colorref(pal.body_bg) as isize;
     let text = Palette::colorref(pal.text) as isize;
     send_msg(TABLE_HWND(), LVM_SETBKCOLOR, None, Some(LPARAM(bg)));

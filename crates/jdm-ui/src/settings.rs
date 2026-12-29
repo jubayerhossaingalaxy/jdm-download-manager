@@ -196,9 +196,19 @@ pub struct UiSettings {
     pub user_agent: String,
     pub connection_type: u32, // 0 LAN/broadband, 1 metered, 2 dial-up/VPN
     // Browser integration (persisted; extension wiring is its own unit)
+    pub capture_safari: bool,
     pub capture_chrome: bool,
+    pub capture_ie: bool,
     pub capture_edge: bool,
+    pub capture_edge_legacy: bool,
     pub capture_firefox: bool,
+    pub capture_opera: bool,
+    /// Extra browsers added from Configuration > General, separated
+    /// by ';'. Only checked entries are kept.
+    pub custom_browsers: String,
+    pub advanced_browser_integration: bool,
+    pub browser_context_menu: bool,
+    pub browser_download_panel: bool,
     // Notifications / Appearance / Advanced
     pub toast_on_complete: bool,
     pub toast_on_error: bool,
@@ -246,9 +256,17 @@ impl Default for UiSettings {
             proxy_port: 8080,
             user_agent: String::new(),
             connection_type: 0,
+            capture_safari: true,
             capture_chrome: true,
+            capture_ie: true,
             capture_edge: true,
+            capture_edge_legacy: true,
             capture_firefox: true,
+            capture_opera: true,
+            custom_browsers: String::new(),
+            advanced_browser_integration: true,
+            browser_context_menu: true,
+            browser_download_panel: true,
             toast_on_complete: true,
             toast_on_error: true,
             dark_mode: true, // dark default, matches owner reference
@@ -283,6 +301,14 @@ impl UiSettings {
         self.proxy_mode = self.proxy_mode.min(2);
         self.connection_type = self.connection_type.min(2);
         self.proxy_port = self.proxy_port.clamp(1, 65535);
+        self.custom_browsers = self
+            .custom_browsers
+            .split(';')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .take(32)
+            .collect::<Vec<_>>()
+            .join(";");
         let hotkey = self.hotkey_add.trim().to_ascii_uppercase();
         self.hotkey_add = if hotkey.len() == 1
             && hotkey
@@ -322,9 +348,20 @@ impl UiSettings {
             ("ui.proxy_port", self.proxy_port.to_string()),
             ("ui.user_agent", self.user_agent.clone()),
             ("ui.connection_type", self.connection_type.to_string()),
+            ("ui.capture_safari", b(self.capture_safari)),
             ("ui.capture_chrome", b(self.capture_chrome)),
+            ("ui.capture_ie", b(self.capture_ie)),
             ("ui.capture_edge", b(self.capture_edge)),
+            ("ui.capture_edge_legacy", b(self.capture_edge_legacy)),
             ("ui.capture_firefox", b(self.capture_firefox)),
+            ("ui.capture_opera", b(self.capture_opera)),
+            ("ui.custom_browsers", self.custom_browsers.clone()),
+            (
+                "ui.advanced_browser_integration",
+                b(self.advanced_browser_integration),
+            ),
+            ("ui.browser_context_menu", b(self.browser_context_menu)),
+            ("ui.browser_download_panel", b(self.browser_download_panel)),
             ("ui.toast_on_complete", b(self.toast_on_complete)),
             ("ui.toast_on_error", b(self.toast_on_error)),
             ("ui.dark_mode", b(self.dark_mode)),
@@ -374,9 +411,20 @@ impl UiSettings {
             proxy_port: n("ui.proxy_port", d.proxy_port),
             user_agent: s("ui.user_agent", &d.user_agent),
             connection_type: n("ui.connection_type", d.connection_type),
+            capture_safari: b("ui.capture_safari", d.capture_safari),
             capture_chrome: b("ui.capture_chrome", d.capture_chrome),
+            capture_ie: b("ui.capture_ie", d.capture_ie),
             capture_edge: b("ui.capture_edge", d.capture_edge),
+            capture_edge_legacy: b("ui.capture_edge_legacy", d.capture_edge_legacy),
             capture_firefox: b("ui.capture_firefox", d.capture_firefox),
+            capture_opera: b("ui.capture_opera", d.capture_opera),
+            custom_browsers: s("ui.custom_browsers", &d.custom_browsers),
+            advanced_browser_integration: b(
+                "ui.advanced_browser_integration",
+                d.advanced_browser_integration,
+            ),
+            browser_context_menu: b("ui.browser_context_menu", d.browser_context_menu),
+            browser_download_panel: b("ui.browser_download_panel", d.browser_download_panel),
             toast_on_complete: b("ui.toast_on_complete", d.toast_on_complete),
             toast_on_error: b("ui.toast_on_error", d.toast_on_error),
             dark_mode: b("ui.dark_mode", d.dark_mode),
@@ -588,6 +636,10 @@ mod tests {
             proxy_mode: 2,
             proxy_host: "127.0.0.1".into(),
             download_folder: "D:\\Downloads".into(),
+            capture_safari: false,
+            capture_opera: false,
+            custom_browsers: "Brave; Vivaldi".into(),
+            browser_download_panel: false,
             ..Default::default()
         };
         s = s.sanitized();
