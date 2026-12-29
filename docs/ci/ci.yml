@@ -34,12 +34,21 @@ jobs:
       - name: Build extension files
         shell: pwsh
         run: node extension/package.mjs
+      - name: Stage official signed WinDivert 2.2.2 (x64 + LICENSE)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://reqrypt.org/download/WinDivert-2.2.2-A.zip" -OutFile "$env:RUNNER_TEMP\windivert.zip"
+          Expand-Archive "$env:RUNNER_TEMP\windivert.zip" -DestinationPath "$env:RUNNER_TEMP\windivert" -Force
+          Copy-Item "$env:RUNNER_TEMP\windivert\WinDivert-2.2.2-A\x64\WinDivert.dll" installer\vendor\windivert\x64\
+          Copy-Item "$env:RUNNER_TEMP\windivert\WinDivert-2.2.2-A\x64\WinDivert64.sys" installer\vendor\windivert\x64\
+          Copy-Item "$env:RUNNER_TEMP\windivert\WinDivert-2.2.2-A\LICENSE" installer\vendor\windivert\
+          Get-AuthenticodeSignature installer\vendor\windivert\x64\WinDivert64.sys | Format-List Status,SignerCertificate
       - name: Install Inno Setup
         shell: pwsh
         run: choco install innosetup --no-progress -y
-      - name: Build JDM.exe + JDM-Setup.exe v0.3.0 (unsigned, SHA-256 printed)
+      - name: Build JDM.exe + JDM-Setup.exe v0.5.0 (unsigned, SHA-256 printed)
         shell: pwsh
-        run: pwsh installer/build.ps1 -Version 0.3.0
+        run: pwsh installer/build.ps1 -Version 0.5.0
       - name: Visual regression screenshot (JDM only)
         shell: pwsh
         run: |

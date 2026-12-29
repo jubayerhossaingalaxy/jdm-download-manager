@@ -616,6 +616,11 @@ fn xml_attrs(tag_inner: &str) -> Vec<(String, String)> {
         while i < bytes.len() && bytes[i] != b'=' && !(bytes[i] as char).is_whitespace() {
             i += 1;
         }
+        let name = &tag_inner[name_start..i];
+        // Valid XML allows whitespace around '=' (`duration = "4"`).
+        while i < bytes.len() && (bytes[i] as char).is_whitespace() {
+            i += 1;
+        }
         if i >= bytes.len() || bytes[i] != b'=' {
             // skip to next whitespace-separated token
             while i < bytes.len() && !(bytes[i] as char).is_whitespace() {
@@ -623,8 +628,10 @@ fn xml_attrs(tag_inner: &str) -> Vec<(String, String)> {
             }
             continue;
         }
-        let name = &tag_inner[name_start..i];
         i += 1; // '='
+        while i < bytes.len() && (bytes[i] as char).is_whitespace() {
+            i += 1;
+        }
         if i >= bytes.len() || (bytes[i] != b'"' && bytes[i] != b'\'') {
             continue;
         }
@@ -2700,5 +2707,435 @@ mod tests_cov {
         let _ = std::fs::remove_dir_all(dest("nested"));
         download_hls(&format!("{base}/pl.m3u8"), &d, &opts, |_, _, _| {}).unwrap();
         assert_eq!(std::fs::read(&d).unwrap(), b"xy");
+    }
+
+    #[test]
+    fn dash_timeline_templates_at_period_and_adaptation_level() {
+        // Period-level (non-self-closing) SegmentTemplate carrying a
+        // SegmentTimeline: explicit t anchors, a missing t continues
+        // from the previous entry, a missing d entry is skipped but
+        // its t still re-anchors the following entry.
+        let mpd = r#"<MPD mediaPresentationDuration="PT60S"><Period>
+          <SegmentTemplate timescale="1" startNumber="3" media="s-$Number$-$Time$.m4s">
+           <SegmentTimeline>
+            <S t="100" d="10" r="1"/><S d="10"/><S t="200"/><S d="5"/>
+           </SegmentTimeline>
+          </SegmentTemplate>
+          <AdaptationSet><Representation id="v" bandwidth="10"/></AdaptationSet>
+          </Period></MPD>"#;
+        let m = parse_dash(mpd, "http://h/d/m.mpd").unwrap();
+        let uris: Vec<&str> = m.segments.iter().map(|s| s.uri.as_str()).collect();
+        assert_eq!(
+            uris,
+            vec![
+                "http://h/d/s-3-100.m4s",
+                "http://h/d/s-4-110.m4s",
+                "http://h/d/s-5-120.m4s",
+                "http://h/d/s-6-200.m4s",
+            ]
+        );
+
+        // AdaptationSet-level timeline template (also non-self-closing).
+        let mpd = r#"<MPD><Period><AdaptationSet>
+          <SegmentTemplate media="a-$Time$.m4s"><SegmentTimeline>
+           <S t="0" d="4" r="2"/>
+          </SegmentTimeline></SegmentTemplate>
+          <Representation id="a" bandwidth="10"/>
+          </AdaptationSet></Period></MPD>"#;
+        let m = parse_dash(mpd, "http://h/m.mpd").unwrap();
+        let uris: Vec<&str> = m.segments.iter().map(|s| s.uri.as_str()).collect();
+        assert_eq!(
+            uris,
+            vec!["http://h/a-0.m4s", "http://h/a-4.m4s", "http://h/a-8.m4s"]
+        );
+
+        // Representation-level template with duration math (no
+        // timeline) plus a Representation BaseURL.
+        let mpd = r#"<MPD mediaPresentationDuration="PT12S"><Period><AdaptationSet>
+          <Representation id="v1" bandwidth="42"><BaseURL>rep/</BaseURL>
+           <SegmentTemplate timescale="2" duration="8" startNumber="3"
+             initialization="init-$RepresentationID$.mp4"
+             media="s$Number$-$Time$-$Bandwidth$.m4s"/>
+          </Representation></AdaptationSet></Period></MPD>"#;
+        let m = parse_dash(mpd, "http://h/d/m.mpd").unwrap();
+        assert_eq!(
+            m.init.as_ref().map(|i| i.uri.as_str()),
+            Some("http://h/d/rep/init-v1.mp4")
+        );
+        let uris: Vec<&str> = m.segments.iter().map(|s| s.uri.as_str()).collect();
+        assert_eq!(
+            uris,
+            vec![
+                "http://h/d/rep/s3-0-42.m4s",
+                "http://h/d/rep/s4-8-42.m4s",
+                "http://h/d/rep/s5-16-42.m4s",
+            ]
+        );
+
+        // A BaseURL appearing before <MPD> (malformed, tolerated):
+        // no enclosing element, so it scopes to the MPD subtree.
+        let mpd = r#"<BaseURL>cdn/</BaseURL>
+          <MPD mediaPresentationDuration="PT8S"><Period><AdaptationSet>
+          <SegmentTemplate duration="4" media="s$Number$.m4s"/>
+          <Representation id="v" bandwidth="10"/>
+          </AdaptationSet></Period></MPD>"#;
+        let m = parse_dash(mpd, "http://h/d/m.mpd").unwrap();
+        assert_eq!(m.segments[0].uri, "http://h/d/cdn/s1.m4s");
+        assert_eq!(m.segments.len(), 2);
+
+        // XML attrs: an empty attribute name is dropped, the rest parse.
+        let attrs = xml_attrs("=\"orphan\" a=\"1\"");
+        assert_eq!(attrs, vec![("a".to_string(), "1".to_string())]);
+    }
+
+    #[test]
+    fn hls_renditions_variants_and_sidx_truncation_edges() {
+        // Only AUDIO renditions are collected; SUBTITLES and
+        // CLOSED-CAPTIONS are noted by omission. The variant keeps
+        // its AUDIO group / resolution / codecs.
+        let master = "#EXTM3U\n\
+            #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"sub\",NAME=\"en\",URI=\"sub/en.m3u8\"\n\
+            #EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID=\"cc\",NAME=\"cc\"\n\
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"en\",URI=\"audio/en.m3u8\"\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360,CODECS=\"avc1,mp4a\",AUDIO=\"aud\"\n\
+            low.m3u8\n";
+        let pl = parse_hls(master, "http://h/v/master.m3u8").unwrap();
+        assert_eq!(pl.audio_renditions, vec!["http://h/v/audio/en.m3u8"]);
+        assert_eq!(pl.variants[0].audio_group.as_deref(), Some("aud"));
+        assert_eq!(pl.variants[0].resolution.as_deref(), Some("640x360"));
+        assert_eq!(pl.variants[0].codecs.as_deref(), Some("avc1,mp4a"));
+
+        // EXT-X-MAP with BYTERANGE but no URI: range kept, no init URI.
+        let pl = parse_hls(
+            "#EXTM3U\n#EXT-X-MAP:BYTERANGE=\"100@50\"\n#EXTINF:1,\na.ts\n",
+            "http://h/pl.m3u8",
+        )
+        .unwrap();
+        assert!(pl.init_uri.is_none());
+        assert_eq!(pl.init_byte_range, Some((50, 100)));
+
+        // Cap below every variant picks the lowest-bandwidth one.
+        let mk = |bw| HlsVariant {
+            uri: "v.m3u8".into(),
+            bandwidth: Some(bw),
+            resolution: None,
+            codecs: None,
+            audio_group: None,
+        };
+        let variants = vec![mk(900), mk(500)];
+        assert_eq!(
+            pick_variant(&variants, Some(100)).unwrap().bandwidth,
+            Some(500)
+        );
+
+        // sidx truncations: body shorter than the fixed header,
+        // version-1 header cut short, reference list cut short.
+        let mut short = 16u32.to_be_bytes().to_vec();
+        short.extend_from_slice(b"sidx");
+        short.extend_from_slice(&[0u8; 8]);
+        let err = parse_sidx(&short, 99).unwrap_err();
+        assert!(format!("{err:?}").contains("truncated header"), "{err:?}");
+
+        let mut v1 = 32u32.to_be_bytes().to_vec();
+        v1.extend_from_slice(b"sidx");
+        v1.extend_from_slice(&[1u8; 24]); // version 1, body 24 < 32
+        let err = parse_sidx(&v1, 99).unwrap_err();
+        assert!(
+            format!("{err:?}").contains("truncated version 1"),
+            "{err:?}"
+        );
+
+        let mut refs = make_sidx_box(&[50]);
+        refs[30..32].copy_from_slice(&2u16.to_be_bytes()); // count 2, one ref
+        let err = parse_sidx(&refs, 99).unwrap_err();
+        assert!(
+            format!("{err:?}").contains("truncated reference list"),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn hls_key_fetch_error_paths() {
+        let opts = DownloadOptions::default();
+        let playlist = b"#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"k.bin\"\n#EXTINF:1,\na.ts\n";
+
+        // Key 404: fetch_bytes retries 3 attempts, then HTTP error.
+        let mut files = HashMap::new();
+        files.insert("/pl.m3u8".into(), Resp::ok(playlist.to_vec()));
+        files.insert("/a.ts".into(), Resp::ok(vec![0u8; 16]));
+        let (base, hits) = serve(files);
+        let err = download_hls(
+            &format!("{base}/pl.m3u8"),
+            &dest("key404"),
+            &opts,
+            |_, _, _| {},
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, EngineError::Http { status: 404, .. }),
+            "{err:?}"
+        );
+        assert_eq!(hits.lock().unwrap()["/k.bin"], 3);
+
+        // Key host unreachable (connection refused): also retried.
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let pl = format!(
+            "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"http://127.0.0.1:{closed_port}/k.bin\"\n\
+             #EXTINF:1,\na.ts\n"
+        );
+        let mut files = HashMap::new();
+        files.insert("/pl.m3u8".into(), Resp::ok(pl.into_bytes()));
+        files.insert("/a.ts".into(), Resp::ok(vec![0u8; 16]));
+        let (base, _) = serve(files);
+        assert!(download_hls(
+            &format!("{base}/pl.m3u8"),
+            &dest("keyrefused"),
+            &opts,
+            |_, _, _| {}
+        )
+        .is_err());
+
+        // Key body truncated mid-chunk: read error, retried 3 times.
+        let mut files = HashMap::new();
+        files.insert("/pl.m3u8".into(), Resp::ok(playlist.to_vec()));
+        files.insert(
+            "/k.bin".into(),
+            Resp {
+                status: 200,
+                body: Vec::new(),
+                honor_range: true,
+                raw: Some(
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\
+                      Connection: close\r\n\r\n10\r\nabc"
+                        .to_vec(),
+                ),
+            },
+        );
+        files.insert("/a.ts".into(), Resp::ok(vec![0u8; 16]));
+        let (base, hits) = serve(files);
+        assert!(download_hls(
+            &format!("{base}/pl.m3u8"),
+            &dest("keytrunc"),
+            &opts,
+            |_, _, _| {}
+        )
+        .is_err());
+        assert_eq!(hits.lock().unwrap()["/k.bin"], 3);
+
+        // Cancelled before the key fetch: no key request is made.
+        let mut files = HashMap::new();
+        files.insert("/pl.m3u8".into(), Resp::ok(playlist.to_vec()));
+        files.insert("/k.bin".into(), Resp::ok(vec![1u8; 16]));
+        files.insert("/a.ts".into(), Resp::ok(vec![0u8; 16]));
+        let (base, hits) = serve(files);
+        let opts = DownloadOptions {
+            cancel: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            ..DownloadOptions::default()
+        };
+        let result = download_hls(
+            &format!("{base}/pl.m3u8"),
+            &dest("keycancel"),
+            &opts,
+            |_, _, _| {},
+        );
+        assert!(matches!(result, Err(EngineError::Cancelled)));
+        assert!(!hits.lock().unwrap().contains_key("/k.bin"));
+
+        // Oversized key resource (>64 MiB buffered cap) is refused
+        // before the segment is fetched.
+        let opts = DownloadOptions::default();
+        let mut files = HashMap::new();
+        files.insert("/pl.m3u8".into(), Resp::ok(playlist.to_vec()));
+        files.insert("/k.bin".into(), Resp::ok(vec![0u8; 64 * 1024 * 1024 + 1]));
+        files.insert("/a.ts".into(), Resp::ok(vec![0u8; 16]));
+        let (base, hits) = serve(files);
+        let err = download_hls(
+            &format!("{base}/pl.m3u8"),
+            &dest("keybig"),
+            &opts,
+            |_, _, _| {},
+        )
+        .unwrap_err();
+        assert!(format!("{err:?}").contains("too large"), "{err:?}");
+        assert!(!hits.lock().unwrap().contains_key("/a.ts"));
+    }
+
+    #[test]
+    fn hls_segment_retry_cancel_and_explicit_iv_paths() {
+        let opts = DownloadOptions::default();
+
+        // Segment host unreachable: request error retried, then Err.
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let pl = format!("#EXTM3U\n#EXTINF:1,\nhttp://127.0.0.1:{closed_port}/seg.ts\n");
+        let mut files = HashMap::new();
+        files.insert("/pl.m3u8".into(), Resp::ok(pl.into_bytes()));
+        let (base, _) = serve(files);
+        assert!(download_hls(
+            &format!("{base}/pl.m3u8"),
+            &dest("segrefused"),
+            &opts,
+            |_, _, _| {}
+        )
+        .is_err());
+
+        // Segment body truncated mid-chunk: partial bytes are rolled
+        // back between attempts (file holds one attempt's prefix,
+        // not three), 3 attempts total.
+        let mut files = HashMap::new();
+        files.insert(
+            "/pl.m3u8".into(),
+            Resp::ok(b"#EXTM3U\n#EXTINF:1,\nseg.ts\n".to_vec()),
+        );
+        files.insert(
+            "/seg.ts".into(),
+            Resp {
+                status: 200,
+                body: Vec::new(),
+                honor_range: true,
+                raw: Some(
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\
+                      Connection: close\r\n\r\n10\r\nabc"
+                        .to_vec(),
+                ),
+            },
+        );
+        let (base, hits) = serve(files);
+        let d = dest("segtrunc");
+        assert!(download_hls(&format!("{base}/pl.m3u8"), &d, &opts, |_, _, _| {}).is_err());
+        assert_eq!(hits.lock().unwrap()["/seg.ts"], 3);
+        assert_eq!(std::fs::read(&d).unwrap(), b"abc");
+
+        // Cancel raised from the progress callback mid-segment
+        // (body larger than the 64 KiB read buffer).
+        let mut files = HashMap::new();
+        files.insert(
+            "/pl.m3u8".into(),
+            Resp::ok(b"#EXTM3U\n#EXTINF:1,\nbig.ts\n".to_vec()),
+        );
+        files.insert("/big.ts".into(), Resp::ok(vec![7u8; 256 * 1024]));
+        let (base, _) = serve(files);
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let opts = DownloadOptions {
+            cancel: Arc::clone(&cancel),
+            ..DownloadOptions::default()
+        };
+        let result = download_hls(
+            &format!("{base}/pl.m3u8"),
+            &dest("segcancel"),
+            &opts,
+            |_, _, _| {
+                cancel.store(true, Ordering::Relaxed);
+            },
+        );
+        assert!(matches!(result, Err(EngineError::Cancelled)));
+
+        // Explicit-IV AES-128 download decrypts with the declared IV
+        // (not the media-sequence IV).
+        let opts = DownloadOptions::default();
+        let key = [5u8; 16];
+        let iv = [7u8; 16];
+        let plain = b"explicit iv segment payload";
+        let cipher = aes128_cbc_encrypt_padded(&key, &iv, plain);
+        let mut files = HashMap::new();
+        files.insert(
+            "/pl.m3u8".into(),
+            Resp::ok(
+                b"#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:9\n\
+                  #EXT-X-KEY:METHOD=AES-128,URI=\"k.bin\",IV=0x07070707070707070707070707070707\n\
+                  #EXTINF:1,\na.ts\n"
+                    .to_vec(),
+            ),
+        );
+        files.insert("/k.bin".into(), Resp::ok(key.to_vec()));
+        files.insert("/a.ts".into(), Resp::ok(cipher));
+        let (base, _) = serve(files);
+        let d = dest("explicitiv");
+        download_hls(&format!("{base}/pl.m3u8"), &d, &opts, |_, _, _| {}).unwrap();
+        assert_eq!(std::fs::read(&d).unwrap(), plain);
+
+        // Init-only playlist (EXT-X-MAP, no media segments) succeeds
+        // with just the init bytes.
+        let mut files = HashMap::new();
+        files.insert(
+            "/pl.m3u8".into(),
+            Resp::ok(b"#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-ENDLIST\n".to_vec()),
+        );
+        files.insert("/init.mp4".into(), Resp::ok(b"INIT".to_vec()));
+        let (base, _) = serve(files);
+        let d = dest("initonly");
+        let out = download_hls(&format!("{base}/pl.m3u8"), &d, &opts, |_, _, _| {}).unwrap();
+        assert_eq!(out.segments_used, 0);
+        assert_eq!(std::fs::read(&d).unwrap(), b"INIT");
+    }
+
+    #[test]
+    fn dash_segment_base_download_more_paths() {
+        let opts = DownloadOptions::default();
+
+        // sidx fetch where the server ignores Range and there is no
+        // init section before the index (indexRange starts at 0):
+        // the ranged fetch_bytes itself reports the ignored range.
+        let sidx = make_sidx_box(&[4]);
+        let index_end = sidx.len() - 1;
+        let mpd = format!(
+            r#"<MPD><Period><AdaptationSet>
+            <Representation id="v" bandwidth="10"><BaseURL>movie.mp4</BaseURL>
+            <SegmentBase indexRange="0-{index_end}"/>
+            </Representation></AdaptationSet></Period></MPD>"#
+        );
+        let mut files = HashMap::new();
+        files.insert("/m.mpd".into(), Resp::ok(mpd.into_bytes()));
+        let mut movie = Resp::ok(vec![0u8; 300]);
+        movie.honor_range = false;
+        files.insert("/movie.mp4".into(), movie);
+        let (base, hits) = serve(files);
+        let err = download_dash(
+            &format!("{base}/m.mpd"),
+            &dest("sidxrange"),
+            &opts,
+            |_, _, _| {},
+        )
+        .unwrap_err();
+        assert!(format!("{err:?}").contains("ignored byte-range"), "{err:?}");
+        assert_eq!(hits.lock().unwrap()["/movie.mp4"], 1);
+
+        // SegmentBase without indexRange but with an Initialization
+        // range: init range, then the open-ended media tail.
+        let mpd = r#"<MPD><Period><AdaptationSet>
+          <Representation id="v" bandwidth="10"><BaseURL>movie.mp4</BaseURL>
+          <SegmentBase><Initialization range="0-3"/></SegmentBase>
+          </Representation></AdaptationSet></Period></MPD>"#;
+        let mut files = HashMap::new();
+        files.insert("/m.mpd".into(), Resp::ok(mpd.as_bytes().to_vec()));
+        files.insert("/movie.mp4".into(), Resp::ok(b"INITDATA".to_vec()));
+        let (base, _) = serve(files);
+        let d = dest("sbtail");
+        let out = download_dash(&format!("{base}/m.mpd"), &d, &opts, |_, _, _| {}).unwrap();
+        assert_eq!(out.segments_used, 1);
+        assert_eq!(std::fs::read(&d).unwrap(), b"INITDATA");
+
+        // Corrupt sidx box fetched successfully: parse error surfaces.
+        let mpd = format!(
+            r#"<MPD><Period><AdaptationSet>
+            <Representation id="v" bandwidth="10"><BaseURL>movie.mp4</BaseURL>
+            <SegmentBase indexRange="0-{index_end}"/>
+            </Representation></AdaptationSet></Period></MPD>"#
+        );
+        let mut files = HashMap::new();
+        files.insert("/m.mpd".into(), Resp::ok(mpd.into_bytes()));
+        files.insert("/movie.mp4".into(), Resp::ok(vec![0u8; 300]));
+        let (base, _) = serve(files);
+        let err = download_dash(
+            &format!("{base}/m.mpd"),
+            &dest("sidxbad"),
+            &opts,
+            |_, _, _| {},
+        )
+        .unwrap_err();
+        assert!(format!("{err:?}").contains("sidx"), "{err:?}");
     }
 }

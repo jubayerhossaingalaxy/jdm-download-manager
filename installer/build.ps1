@@ -19,13 +19,13 @@
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File installer\build.ps1
 .EXAMPLE
-  pwsh installer/build.ps1 -Version 0.4.0 -UseZigbuild
+  pwsh installer/build.ps1 -Version 0.5.0 -UseZigbuild
 .EXAMPLE
   pwsh installer/build.ps1 -SkipBuild   # dist\ already staged (CI artifact)
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "0.4.0",
+    [string]$Version = "0.5.0",
     [switch]$SkipBuild,
     [switch]$UseZigbuild,
     [string]$Target = "",          # default: native, or x86_64-pc-windows-gnu with -UseZigbuild
@@ -41,7 +41,7 @@ if (Get-Variable PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyCo
 }
 
 if ($Version -notmatch '^\d+\.\d+\.\d+$') {
-    throw "Version must be three-part (e.g. 0.4.0), got: $Version"
+    throw "Version must be three-part (e.g. 0.5.0), got: $Version"
 }
 
 $repoRoot = Split-Path -Parent $PSScriptRoot

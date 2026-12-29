@@ -1,8 +1,8 @@
-; JDM Inno Setup script -- Phase 4, v0.4.0
+; JDM Inno Setup script -- Phase 5, v0.5.0
 ; Compile on Windows with Inno Setup 6 (free):
 ;   installer\build.ps1            (recommended: builds + stages + hashes)
 ;   ISCC.exe installer\jdm.iss     (manual; needs dist\JDM.exe staged first)
-; Version can be overridden by build.ps1:  ISCC /DMyAppVersion=0.4.0 jdm.iss
+; Version can be overridden by build.ps1:  ISCC /DMyAppVersion=0.5.0 jdm.iss
 ; Unsigned build: Windows SmartScreen will warn (More info -> Run anyway).
 ; Clean-room: own name/icon/words; no IDM installer assets are used.
 ; WinDivert driver files are vendor-staged under installer\vendor\windivert\
@@ -13,7 +13,7 @@
 
 #define MyAppName "Jubayer Download Manager"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.4.0"
+  #define MyAppVersion "0.5.0"
 #endif
 #define MyAppPublisher "Jubayer Hossain"
 #define MyAppExeName "JDM.exe"
@@ -152,6 +152,12 @@ Source: "..\dist\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion; Compo
 Source: "..\resources\jdm.ico"; DestDir: "{app}"; Flags: ignoreversion; Components: main
 Source: "..\resources\jdm-256.png"; DestDir: "{app}"; Flags: ignoreversion; Components: main
 Source: "..\README.md"; DestDir: "{app}"; DestName: "README.md"; Flags: ignoreversion; Components: main
+; --- own resources: language files, offline HTML help, toolbar icons ---
+Source: "..\resources\Languages\*.lng"; DestDir: "{app}\Languages"; Flags: ignoreversion; Components: main
+Source: "..\resources\help\*.html"; DestDir: "{app}\help"; Flags: ignoreversion; Components: main
+Source: "..\resources\Toolbar\*.bmp"; DestDir: "{app}\Toolbar"; Flags: ignoreversion; Components: main
+Source: "..\resources\Toolbar\*.svg"; DestDir: "{app}\Toolbar"; Flags: ignoreversion; Components: main
+Source: "..\resources\Toolbar\README.md"; DestDir: "{app}\Toolbar"; Flags: ignoreversion; Components: main
 #if HasMsgHost
 ; --- native messaging host (only when dist\JDMMsgHost.exe was staged) ---
 Source: "..\dist\JDMMsgHost.exe"; DestDir: "{app}"; DestName: "{#MyMsgHostExeName}"; Flags: ignoreversion; Components: browser\msghost
@@ -232,6 +238,9 @@ Filename: "{win}\explorer.exe"; Parameters: """{app}\extension"""; Description: 
 ; in the uninstall prompt below.
 Type: filesandordirs; Name: "{app}\extension"
 Type: filesandordirs; Name: "{app}\native-host"
+Type: filesandordirs; Name: "{app}\Languages"
+Type: filesandordirs; Name: "{app}\help"
+Type: filesandordirs; Name: "{app}\Toolbar"
 
 [Code]
 // --- WinDivert driver service ---------------------------------------------

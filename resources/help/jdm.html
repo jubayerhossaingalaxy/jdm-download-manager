@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JDM Help — Jubayer Download Manager</title><style>body{font-family:'Segoe UI',system-ui,sans-serif;margin:0;background:#f4f6f8;color:#1c2530;line-height:1.55}
+header{background:#14532d;color:#fff;padding:22px 28px}header h1{margin:0;font-size:24px}header p{margin:4px 0 0;opacity:.9}
+main{max-width:860px;margin:0 auto;padding:22px 28px 40px}h2{color:#14532d;margin-top:28px}
+.card{background:#fff;border:1px solid #dde3e8;border-radius:8px;padding:14px 18px;margin:12px 0}
+nav a{margin-right:14px;color:#14532d;font-weight:600}code{background:#e8edf0;padding:1px 5px;border-radius:4px}
+footer{max-width:860px;margin:0 auto;padding:0 28px 28px;color:#5b6a76;font-size:13px}
+@media(prefers-color-scheme:dark){body{background:#14181c;color:#e6ebef}.card{background:#1d232a;border-color:#303a44}code{background:#2a333d}nav a,h2{color:#7fd6a4}}</style></head>
+<body><header><h1>JDM Help</h1><p>What Jubayer Download Manager does, in plain words</p></header>
+<main><nav><a href="jdm.html">Overview</a><a href="tutor.html">Tutorial</a><a href="grabber.html">Site grabber</a><a href="scheduler.html">Scheduler</a></nav>
+<h2>What is JDM?</h2>
+<p>JDM is a small, native Windows program that downloads files for you. Instead of
+one slow stream, it can ask the server for several pieces of the same file at the
+same time (when the server allows it) and join them back together on your disk.
+If the connection drops, a paused download can usually continue from where it
+stopped instead of starting over.</p>
+<div class="card"><strong>Three easy ways to start a download</strong>
+<ol><li>Click <strong>Add URL</strong> and paste a link.</li>
+<li>Copy a link in any program — JDM can notice it on the clipboard and offer to download it.</li>
+<li>Click a download link in your browser — the JDM browser extension hands it to JDM.</li></ol></div>
+<h2>The main window</h2>
+<p>Downloads are grouped on the left (Compressed, Documents, Music, Programs,
+Video and so on). The list in the middle shows each file's size, progress, speed
+and time left. The toolbar on top holds the everyday actions: add, resume,
+pause, stop, delete, options, scheduler and site grabber.</p>
+<h2>Pause, resume and queues</h2>
+<p>Pause keeps everything downloaded so far; Resume continues it. A <em>queue</em>
+is a waiting line: files in a queue download one after another (or a few at a
+time, as you set), so a long list never fights over your connection. See the
+<a href="scheduler.html">scheduler page</a> to run a queue at a chosen time.</p>
+<h2>Options worth knowing</h2>
+<ul><li><strong>Connections</strong> — how many pieces one file may use (up to 32). More is not always faster; the default is a sensible starting point.</li>
+<li><strong>Speed limit</strong> — keep some bandwidth free for calls or browsing.</li>
+<li><strong>Browser integration / clipboard</strong> — turn automatic capture on or off, and list sites or file types JDM should never touch.</li>
+<li><strong>Proxy</strong> — use your system proxy or set one by hand.</li>
+<li><strong>Language</strong> — English and Bangla ship with JDM; more can be added from the Languages folder.</li></ul>
+<h2>If something goes wrong</h2>
+<ul><li><strong>Download failed:</strong> check the link still works in a browser, then press Resume — JDM keeps the part already downloaded.</li>
+<li><strong>Network monitoring unavailable:</strong> the optional driver could not start. The browser extension and clipboard capture keep working; repairing the installation as administrator usually fixes the driver.</li>
+<li><strong>SmartScreen warning on install:</strong> this build is unsigned, so Windows asks first. Choose <em>More info → Run anyway</em> only if you got the installer from the owner.</li></ul>
+<p>New to JDM? Walk through the <a href="tutor.html">short tutorial</a>.</p></main>
+<footer>Jubayer Download Manager (JDM) — offline help, works without an internet connection.<br>Developed by Jubayer Hossain.</footer>
+</body></html>

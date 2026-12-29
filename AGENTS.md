@@ -95,16 +95,18 @@ Read this file first, then `docs/clean-room-engine-spec.md` and
 ## Current state (update when it changes)
 
 - Clean-room study study-01–41 is done; audit and spec in `docs/`.
-- Phase 4 v0.4.0 built locally 2026-12-29: all 110 dialogs catalogued
-  (37 implemented / 73 generic / 0 catalogued), queue on-complete
-  actions execute (run program, cancellable shutdown countdown, exit),
-  HLS AES-128 decrypt, DASH SegmentBase+sidx, system proxy resolve
-  (env + Windows registry, wired in UI), coverage line 96.42%
-  (core/engine/store, local llvm-cov), 152 tests passing, clippy clean,
-  Windows x64 GUI exe 3.7MB + ARM64 exe 3.14MiB cross-built, portable
-  zip in dist/, Inno WinDivert vendor packaging (driver staged by hand
-  from official signed release; not committed). Workflow still in
-  docs/ci (token lacks workflow scope); no repeated CI.
+- Phase 5 v0.5.0 built locally 2026-12-29: PAC proxy evaluator
+  (FindProxyForURL subset, AutoConfigURL + env PAC_URL, fetch/cache),
+  media coverage tests + xml_attrs whitespace-around-= fix, resources
+  Languages (en/bn/template, 140 keys) + HTML help (4) + Toolbar BMP/SVG
+  wired into Inno script, official signed WinDivert 2.2.2 x64 staged
+  locally with LICENSE (binaries git-ignored, never committed; CI stages
+  its own copy + Authenticode check), coverage line 97.67%
+  (core/engine/store, local llvm-cov; sysproxy 99.36%), 178 tests
+  passing, clippy clean, Windows x64 GUI exe 3.8MB + ARM64 3.3MB
+  cross-built, portable zip v0.5.0 in dist/. Inno compile not possible
+  on this Linux VM (no ISCC/Wine); CI-ready via docs/ci (token lacks
+  workflow scope, workflow not pushed, no CI run this phase).
   Real Windows runtime NOT yet verified; owner test pending.
 - Still unproven until build + owner Windows test: scheduler edge
   cases, HLS audio/video separate tracks, native-host absence reason,

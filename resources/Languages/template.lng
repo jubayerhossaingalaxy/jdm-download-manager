@@ -1,0 +1,286 @@
+# JDM translation template
+# Copy this file to jdm_<code>.lng (example: jdm_hi.lng),
+# translate the value after each = sign, keep every key unchanged.
+# Format: key=value  (UTF-8, one string per line)
+# Lines starting with # are comments. Keep {placeholders} unchanged.
+
+# English: Jubayer Download Manager
+app.name=Jubayer Download Manager
+# English: Fast, light, native downloads for Windows
+app.tagline=Fast, light, native downloads for Windows
+# English: File
+menu.file=File
+# English: Downloads
+menu.downloads=Downloads
+# English: View
+menu.view=View
+# English: Queue
+menu.queue=Queue
+# English: Tools
+menu.tools=Tools
+# English: Help
+menu.help=Help
+# English: Language
+menu.language=Language
+# English: Add URL
+action.add_url=Add URL
+# English: Add new download
+action.add_download=Add new download
+# English: Batch download
+action.batch_download=Batch download
+# English: Resume
+action.resume=Resume
+# English: Resume all
+action.resume_all=Resume all
+# English: Pause
+action.pause=Pause
+# English: Stop
+action.stop=Stop
+# English: Stop all
+action.stop_all=Stop all
+# English: Delete
+action.delete=Delete
+# English: Remove from list
+action.remove_from_list=Remove from list
+# English: Open file
+action.open_file=Open file
+# English: Open folder
+action.open_folder=Open folder
+# English: Copy download link
+action.copy_link=Copy download link
+# English: Properties
+action.properties=Properties
+# English: Options
+action.options=Options
+# English: Scheduler
+action.scheduler=Scheduler
+# English: Site grabber
+action.grabber=Site grabber
+# English: Start queue
+action.start_queue=Start queue
+# English: Stop queue
+action.stop_queue=Stop queue
+# English: Clear completed
+action.clear_completed=Clear completed
+# English: Search
+action.search=Search
+# English: Exit JDM
+action.exit=Exit JDM
+# English: OK
+action.ok=OK
+# English: Cancel
+action.cancel=Cancel
+# English: Apply
+action.apply=Apply
+# English: Close
+action.close=Close
+# English: Browse...
+action.browse=Browse...
+# English: Save
+action.save=Save
+# English: Yes
+action.yes=Yes
+# English: No
+action.no=No
+# English: Retry
+action.retry=Retry
+# English: Download now
+action.download_now=Download now
+# English: Download later
+action.download_later=Download later
+# English: Add to queue
+action.add_to_queue=Add to queue
+# English: Check for updates
+action.check_updates=Check for updates
+# English: Register
+action.register=Register
+# English: About JDM
+action.about=About JDM
+# English: Help topics
+action.help_topics=Help topics
+# English: Tutorial
+action.tutorial=Tutorial
+# English: All downloads
+category.all=All downloads
+# English: Compressed
+category.compressed=Compressed
+# English: Documents
+category.documents=Documents
+# English: Music
+category.music=Music
+# English: Programs
+category.programs=Programs
+# English: Video
+category.video=Video
+# English: Images
+category.images=Images
+# English: Other
+category.other=Other
+# English: File name
+column.file_name=File name
+# English: Size
+column.size=Size
+# English: Status
+column.status=Status
+# English: Speed
+column.speed=Speed
+# English: Progress
+column.progress=Progress
+# English: Time left
+column.time_left=Time left
+# English: Date added
+column.date_added=Date added
+# English: Category
+column.category=Category
+# English: Save to
+column.save_to=Save to
+# English: Downloading
+status.downloading=Downloading
+# English: Paused
+status.paused=Paused
+# English: Complete
+status.complete=Complete
+# English: Failed
+status.failed=Failed
+# English: Queued
+status.queued=Queued
+# English: Connecting...
+status.connecting=Connecting...
+# English: Waiting
+status.waiting=Waiting
+# English: Stopped
+status.stopped=Stopped
+# English: Verifying
+status.verifying=Verifying
+# English: Finishing file...
+status.merging=Finishing file...
+# English: Add download
+dialog.add_title=Add download
+# English: Address (URL)
+dialog.address=Address (URL)
+# English: Save in folder
+dialog.save_in=Save in folder
+# English: Description
+dialog.description=Description
+# English: Connections
+dialog.connections=Connections
+# English: User name
+dialog.username=User name
+# English: Password
+dialog.password=Password
+# English: Authentication required
+dialog.authentication=Authentication required
+# English: Delete this download?
+dialog.delete_confirm=Delete this download?
+# English: Also delete the file from disk
+dialog.delete_file_too=Also delete the file from disk
+# English: Download complete
+dialog.download_complete=Download complete
+# English: Download failed
+dialog.download_failed=Download failed
+# English: A download link was found on the clipboard. Add it?
+dialog.clipboard_detected=A download link was found on the clipboard. Add it?
+# English: This file is already in the download list.
+dialog.duplicate=This file is already in the download list.
+# English: There is not enough free space on the disk.
+dialog.disk_full=There is not enough free space on the disk.
+# English: The downloaded file does not match the expected checksum.
+dialog.checksum_mismatch=The downloaded file does not match the expected checksum.
+# English: JDM options
+options.title=JDM options
+# English: General
+options.general=General
+# English: Connection
+options.connection=Connection
+# English: Proxy
+options.proxy=Proxy
+# English: Browser integration
+options.browser=Browser integration
+# English: Clipboard monitoring
+options.clipboard=Clipboard monitoring
+# English: Appearance
+options.appearance=Appearance
+# English: Dark mode
+options.dark_mode=Dark mode
+# English: Start JDM with Windows
+options.start_with_windows=Start JDM with Windows
+# English: Check for updates automatically
+options.check_updates_auto=Check for updates automatically
+# English: Ask before deleting a download
+options.ask_before_delete=Ask before deleting a download
+# English: Speed limit
+options.speed_limit=Speed limit
+# English: Maximum connections per download
+options.max_connections=Maximum connections per download
+# English: Default download folder
+options.default_folder=Default download folder
+# English: Automatically capture these file types
+options.capture_types=Automatically capture these file types
+# English: Capture exclusions
+options.exclusions=Capture exclusions
+# English: Scheduler
+scheduler.title=Scheduler
+# English: Enable scheduler
+scheduler.enable=Enable scheduler
+# English: Start queue at
+scheduler.start_at=Start queue at
+# English: Stop queue at
+scheduler.stop_at=Stop queue at
+# English: Days of week
+scheduler.days=Days of week
+# English: When the queue finishes
+scheduler.on_complete=When the queue finishes
+# English: Do nothing
+scheduler.do_nothing=Do nothing
+# English: Exit JDM
+scheduler.exit_jdm=Exit JDM
+# English: Shut down the computer
+scheduler.shutdown=Shut down the computer
+# English: Run a program
+scheduler.run_program=Run a program
+# English: Site grabber
+grabber.title=Site grabber
+# English: Starting page address
+grabber.start_page=Starting page address
+# English: Follow links up to depth
+grabber.depth=Follow links up to depth
+# English: File types to collect
+grabber.file_types=File types to collect
+# English: Start grabbing
+grabber.start=Start grabbing
+# English: Download selected
+grabber.download_selected=Download selected
+# English: Main download queue
+queue.main=Main download queue
+# English: Synchronize queue
+queue.synchronize=Synchronize queue
+# English: First name
+register.first_name=First name
+# English: Last name
+register.last_name=Last name
+# English: Email
+register.email=Email
+# English: Serial key
+register.serial=Serial key
+# English: The registration details could not be verified. Please check them and try again.
+register.invalid=The registration details could not be verified. Please check them and try again.
+# English: Thank you. JDM is now registered.
+register.success=Thank you. JDM is now registered.
+# English: Show JDM
+tray.show=Show JDM
+# English: Clipboard watching on
+tray.clipboard_on=Clipboard watching on
+# English: Clipboard watching off
+tray.clipboard_off=Clipboard watching off
+# English: No downloads yet. Add a link to get started.
+msg.no_downloads=No downloads yet. Add a link to get started.
+# English: That address does not look like a valid download link.
+msg.invalid_url=That address does not look like a valid download link.
+# English: Network monitoring is unavailable; browser extension and clipboard capture still work.
+msg.network_unavailable=Network monitoring is unavailable; browser extension and clipboard capture still work.
+# English: A new version of JDM is available.
+msg.update_available=A new version of JDM is available.
+# English: JDM is up to date.
+msg.up_to_date=JDM is up to date.
+# English: Developed by Jubayer Hossain
+msg.developed_by=Developed by Jubayer Hossain

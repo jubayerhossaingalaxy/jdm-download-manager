@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Site Grabber — Jubayer Download Manager</title><style>body{font-family:'Segoe UI',system-ui,sans-serif;margin:0;background:#f4f6f8;color:#1c2530;line-height:1.55}
+header{background:#14532d;color:#fff;padding:22px 28px}header h1{margin:0;font-size:24px}header p{margin:4px 0 0;opacity:.9}
+main{max-width:860px;margin:0 auto;padding:22px 28px 40px}h2{color:#14532d;margin-top:28px}
+.card{background:#fff;border:1px solid #dde3e8;border-radius:8px;padding:14px 18px;margin:12px 0}
+nav a{margin-right:14px;color:#14532d;font-weight:600}code{background:#e8edf0;padding:1px 5px;border-radius:4px}
+footer{max-width:860px;margin:0 auto;padding:0 28px 28px;color:#5b6a76;font-size:13px}
+@media(prefers-color-scheme:dark){body{background:#14181c;color:#e6ebef}.card{background:#1d232a;border-color:#303a44}code{background:#2a333d}nav a,h2{color:#7fd6a4}}</style></head>
+<body><header><h1>Site Grabber</h1><p>Collect many files from a web page in one go</p></header>
+<main><nav><a href="jdm.html">Overview</a><a href="tutor.html">Tutorial</a><a href="grabber.html">Site grabber</a><a href="scheduler.html">Scheduler</a></nav>
+<h2>What the grabber is for</h2>
+<p>Sometimes a page links to dozens of files — lecture PDFs, photo sets, driver
+packs. Downloading them one by one is tedious. The site grabber visits a page
+you choose, lists the files it finds, and lets you pick which ones to download.</p>
+<h2>How to use it</h2>
+<ol><li>Open <strong>Tools → Site grabber</strong>.</li>
+<li>Paste the address of the starting page.</li>
+<li>Choose how deep to follow links: depth 1 means only that page; higher depths also look at pages it links to. Start small — depth grows quickly.</li>
+<li>Tick the file types you want (for example only <code>.pdf</code> or only <code>.zip</code>), and set a size range if that helps.</li>
+<li>Press <strong>Start grabbing</strong>. JDM lists what it found; nothing is downloaded yet.</li>
+<li>Tick the files you want and press <strong>Download selected</strong>. They join the queue like normal downloads.</li></ol>
+<h2>Good manners and limits</h2>
+<ul><li>Only grab files you have the right to download, and respect the site's rules.</li>
+<li>A deep grab can make many requests; keep depth and file types narrow on small sites.</li>
+<li>Pages that need a login may not work in the grabber — download those files from your browser instead, where you are already signed in.</li>
+<li>The grabber collects ordinary file links. Streaming video pages are handled by the browser extension's download offer, not by the grabber.</li></ul></main>
+<footer>Jubayer Download Manager (JDM) — offline help, works without an internet connection.<br>Developed by Jubayer Hossain.</footer>
+</body></html>
