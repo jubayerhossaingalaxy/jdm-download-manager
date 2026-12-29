@@ -22,6 +22,9 @@ pub struct Palette {
     pub grid: u32,
     /// Custom menu strip background (native menu bar stays white).
     pub menu_bg: u32,
+    /// Table/tree body (measured from owner references, see
+    /// docs/jdm-ui-measurements-v0.6.2.md).
+    pub body_bg: u32,
 }
 
 pub const LIGHT: Palette = Palette {
@@ -30,11 +33,12 @@ pub const LIGHT: Palette = Palette {
     edit_bg: 0xFFFFFF,
     text: 0x1A1A1A,
     muted: 0x5A5A5A,
-    accent: 0x1B7A43, // deep green
+    accent: 0x2E7FC2, // blue accent, demo variant 1
     danger: 0xC0392B,
-    header_bg: 0xF7F7F7,
-    grid: 0xDCDCDC,
-    menu_bg: 0xF0F0F0,
+    header_bg: 0xFFFFFF,
+    grid: 0xF0F0F0,
+    menu_bg: 0xFFFFFF,
+    body_bg: 0xFFFFFF,
 };
 
 pub const DARK: Palette = Palette {
@@ -45,12 +49,77 @@ pub const DARK: Palette = Palette {
     muted: 0xB0B0B0,
     accent: 0x2FA85C,
     danger: 0xE57373,
-    header_bg: 0x2E2E2E,
-    grid: 0x3A3A3A,
+    header_bg: 0x202020,
+    // Measured: reference grid #555555 on #393939 body; v0.6.1 grid
+    // #3A3A3A disappeared in the owner screenshot.
+    grid: 0x555555,
     menu_bg: 0x202020,
+    body_bg: 0x393939,
+};
+
+/// Five selectable theme variants (owner-approved demo variants,
+/// 2026-12-29): same layout, different palette/accent.
+pub const THEME_NAMES: [&str; 5] = [
+    "Dark Classic",
+    "Light Classic",
+    "Dark Blue",
+    "Light Green",
+    "Dark Purple",
+];
+
+pub const DARK_BLUE: Palette = Palette {
+    bg: 0x16202E,
+    surface: 0x22344A,
+    edit_bg: 0x1A2838,
+    text: 0xF2F6FA,
+    muted: 0xA9BCD2,
+    accent: 0x4DA3FF,
+    danger: 0xE57373,
+    header_bg: 0x121C28,
+    grid: 0x3D5875,
+    menu_bg: 0x121C28,
+    body_bg: 0x1E2E42,
+};
+pub const LIGHT_GREEN: Palette = Palette {
+    bg: 0xF2F7F0,
+    surface: 0xE4F0E2,
+    edit_bg: 0xFFFFFF,
+    text: 0x1A1A1A,
+    muted: 0x5A6B5A,
+    accent: 0x1B7A43,
+    danger: 0xC0392B,
+    header_bg: 0xFFFFFF,
+    grid: 0xDCEBDA,
+    menu_bg: 0xFFFFFF,
+    body_bg: 0xFFFFFF,
+};
+pub const DARK_PURPLE: Palette = Palette {
+    bg: 0x221A2E,
+    surface: 0x352A47,
+    edit_bg: 0x2A2038,
+    text: 0xF5F0FA,
+    muted: 0xBBA9D2,
+    accent: 0xB07FE8,
+    danger: 0xE57373,
+    header_bg: 0x1B1426,
+    grid: 0x54456E,
+    menu_bg: 0x1B1426,
+    body_bg: 0x2C213D,
 };
 
 impl Palette {
+    pub fn for_theme(theme: u32) -> Self {
+        match theme {
+            1 => LIGHT,
+            2 => DARK_BLUE,
+            3 => LIGHT_GREEN,
+            4 => DARK_PURPLE,
+            _ => DARK,
+        }
+    }
+    pub fn theme_is_dark(theme: u32) -> bool {
+        matches!(theme, 0 | 2 | 4)
+    }
     pub fn for_dark(dark: bool) -> Self {
         if dark {
             DARK
@@ -107,6 +176,9 @@ pub struct UiSettings {
     pub toast_on_complete: bool,
     pub toast_on_error: bool,
     pub dark_mode: bool,
+    /// Selected theme variant 0..=4 (see THEME_NAMES); dark_mode is
+    /// kept in sync for the Options toggle.
+    pub theme: u32,
     pub language: String,
     pub check_updates: bool,
     pub show_tips: bool,
@@ -153,6 +225,7 @@ impl Default for UiSettings {
             toast_on_complete: true,
             toast_on_error: true,
             dark_mode: true, // dark default, matches owner reference
+            theme: 0,
             language: "English".into(),
             check_updates: true,
             show_tips: true,
@@ -178,6 +251,8 @@ impl UiSettings {
         self.speed_limit_kbps = self.speed_limit_kbps.min(1_000_000);
         self.retry_count = self.retry_count.min(100);
         self.timeout_secs = self.timeout_secs.clamp(1, 3600);
+        self.theme = self.theme.min(4);
+        self.dark_mode = Palette::theme_is_dark(self.theme);
         self.proxy_mode = self.proxy_mode.min(2);
         self.connection_type = self.connection_type.min(2);
         self.proxy_port = self.proxy_port.clamp(1, 65535);
@@ -226,6 +301,7 @@ impl UiSettings {
             ("ui.toast_on_complete", b(self.toast_on_complete)),
             ("ui.toast_on_error", b(self.toast_on_error)),
             ("ui.dark_mode", b(self.dark_mode)),
+            ("ui.theme", self.theme.to_string()),
             ("ui.language", self.language.clone()),
             ("ui.check_updates", b(self.check_updates)),
             ("ui.show_tips", b(self.show_tips)),
@@ -277,6 +353,10 @@ impl UiSettings {
             toast_on_complete: b("ui.toast_on_complete", d.toast_on_complete),
             toast_on_error: b("ui.toast_on_error", d.toast_on_error),
             dark_mode: b("ui.dark_mode", d.dark_mode),
+            theme: n(
+                "ui.theme",
+                if b("ui.dark_mode", d.dark_mode) { 0 } else { 1 },
+            ),
             language: s("ui.language", &d.language),
             check_updates: b("ui.check_updates", d.check_updates),
             show_tips: b("ui.show_tips", d.show_tips),
@@ -476,6 +556,7 @@ mod tests {
     fn settings_round_trip_through_pairs() {
         let mut s = UiSettings {
             dark_mode: true,
+            theme: 4,
             connections: 16,
             proxy_mode: 2,
             proxy_host: "127.0.0.1".into(),
@@ -578,6 +659,17 @@ mod tests {
         assert_eq!(Palette::colorref(0x1B7A43), 0x437A1B);
         let (r, g, b, a) = Palette::rgba_f32(0xFF8000);
         assert!((r - 1.0).abs() < 0.01 && (g - 0.502).abs() < 0.01 && b == 0.0 && a == 1.0);
+        assert_eq!(Palette::for_theme(0), DARK);
+        assert_eq!(Palette::for_theme(1), LIGHT);
+        assert_eq!(Palette::for_theme(2), DARK_BLUE);
+        assert_eq!(Palette::for_theme(3), LIGHT_GREEN);
+        assert_eq!(Palette::for_theme(4), DARK_PURPLE);
+        assert_eq!(Palette::for_theme(99), DARK);
+        assert!(
+            Palette::theme_is_dark(0) && Palette::theme_is_dark(2) && Palette::theme_is_dark(4)
+        );
+        assert!(!Palette::theme_is_dark(1) && !Palette::theme_is_dark(3));
+        assert_eq!(THEME_NAMES.len(), 5);
         assert_eq!(Palette::for_dark(true), DARK);
         assert_eq!(Palette::for_dark(false), LIGHT);
         // Owner screenshot v0.6.0: dark header/menu must not be white,

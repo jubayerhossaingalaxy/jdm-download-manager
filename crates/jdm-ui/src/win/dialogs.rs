@@ -855,6 +855,16 @@ unsafe fn read_options() -> UiSettings {
         toast_on_complete: get_check(opt_ctrl(F_TOAST_COMPLETE)),
         toast_on_error: get_check(opt_ctrl(F_TOAST_ERROR)),
         dark_mode: get_check(opt_ctrl(F_DARK)),
+        // Keep the chosen variant; flipping the toggle jumps to the
+        // classic variant of the other brightness.
+        theme: match (
+            get_check(opt_ctrl(F_DARK)),
+            Palette::theme_is_dark(old.theme),
+        ) {
+            (true, false) => 0,
+            (false, true) => 1,
+            _ => old.theme,
+        },
         language: if send_msg(opt_ctrl(F_LANGUAGE), CB_GETCURSEL, None, None).0 == 1 {
             "বাংলা".into()
         } else {

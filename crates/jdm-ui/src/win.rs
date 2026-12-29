@@ -22,11 +22,13 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateCompatibleBitmap, CreateCompatibleDC, CreatePen, CreateSolidBrush, DeleteDC,
-    DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect, GetDC, GetStockObject, InvalidateRect,
-    LineTo, MoveToEx, Polygon, Rectangle, ReleaseDC, SelectObject, SetBkColor, SetBkMode,
-    SetTextColor, UpdateWindow, COLOR_BTNFACE, DEFAULT_GUI_FONT, DT_CENTER, DT_END_ELLIPSIS,
-    DT_LEFT, DT_SINGLELINE, DT_VCENTER, HBITMAP, HBRUSH, HDC, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
+    AlphaBlend, BeginPaint, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection,
+    CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC,
+    GetStockObject, InvalidateRect, LineTo, MoveToEx, Polygon, ReleaseDC, SelectObject, SetBkColor,
+    SetBkMode, SetTextColor, UpdateWindow, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER,
+    BI_RGB, BLENDFUNCTION, COLOR_BTNFACE, DEFAULT_GUI_FONT, DIB_RGB_COLORS, DT_CENTER,
+    DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, HBITMAP, HBRUSH, HDC, PAINTSTRUCT,
+    PS_SOLID, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetLocalTime;
@@ -38,7 +40,9 @@ use windows::Win32::UI::Controls::{
     LVM_SETTEXTBKCOLOR, LVM_SETTEXTCOLOR, LVNI_SELECTED, LVS_EX_FULLROWSELECT, LVS_REPORT,
     LVS_SHOWSELALWAYS, NMHDR, NM_DBLCLK, SB_SETBKCOLOR, SB_SETTEXTW,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_CONTROL, VK_DELETE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, GetKeyState, SetFocus, VK_CONTROL, VK_DELETE,
+};
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_ERROR, NIIF_INFO, NIM_ADD,
     NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
@@ -52,7 +56,7 @@ use crate::props::{
     category_for_file, CategoryProperties, QueueCompleteAction, QueueProperties,
     CATEGORY_NAMES as PROP_CATEGORIES,
 };
-use crate::settings::{Palette, SchedulerSettings, UiSettings};
+use crate::settings::{Palette, SchedulerSettings, UiSettings, THEME_NAMES};
 
 pub(crate) const ID_ADD: usize = 101;
 pub(crate) const ID_RESUME: usize = 102;
@@ -108,6 +112,10 @@ pub(crate) const ID_SORT_OPTIONS: usize = 148;
 /// toolbar label lookup find "Stop All" for both buttons (v0.6.0
 /// owner screenshot duplicate label).
 pub(crate) const ID_STOP_QUEUE: usize = 150;
+pub(crate) const ID_TOGGLE_CATEGORIES: usize = 151;
+const ID_CAT_CLOSE: usize = 152;
+/// View > Theme submenu items (5 variants, radio-checked).
+const ID_THEME_BASE: usize = 160;
 /// Custom menu strip buttons (native menu bar stays white in dark
 /// mode): Tasks/File/Downloads/View/Help/Registration.
 const ID_MENU_BASE: usize = 401;
@@ -120,8 +128,8 @@ const MENU_LABELS: [(&str, i32); 6] = [
     ("Registration", 92),
 ];
 const MENU_H: i32 = 24;
-const TOOLBAR_H: i32 = 80;
-const ROW_H: i32 = 20;
+const TOOLBAR_H: i32 = 84;
+const ROW_H: i32 = 17; // measured reference row pitch
 const ID_CATEGORIES: usize = 201;
 const ID_TABLE: usize = 202;
 const ID_STATUS: usize = 203;
@@ -245,6 +253,9 @@ static TABLE_OLD_PROC: AtomicUsize = AtomicUsize::new(0);
 static TREE_IMAGES_RAW: AtomicUsize = AtomicUsize::new(0);
 static TABLE_IMAGES_RAW: AtomicUsize = AtomicUsize::new(0);
 static TREE_FILTERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static CATEGORIES_LABEL_RAW: AtomicUsize = AtomicUsize::new(0);
+static CATEGORIES_CLOSE_RAW: AtomicUsize = AtomicUsize::new(0);
+static CATEGORIES_VISIBLE: AtomicBool = AtomicBool::new(true);
 
 pub(crate) fn state() -> Arc<AppState> {
     STATE.get().expect("state initialized").clone()
@@ -344,7 +355,7 @@ pub(crate) fn scheduler_settings() -> SchedulerSettings {
     state().scheduler.lock().map(|s| *s).unwrap_or_default()
 }
 pub(crate) fn palette() -> Palette {
-    Palette::for_dark(settings().dark_mode)
+    Palette::for_theme(settings().theme)
 }
 
 pub(crate) fn save_ui_settings(new: UiSettings) -> Result<(), String> {
@@ -709,7 +720,7 @@ pub(crate) unsafe fn ctl_color(msg: u32, wparam: WPARAM, _lparam: LPARAM) -> LRE
 /// table, category list, status bar, title bar and dialogs recolour.
 pub(crate) unsafe fn apply_theme() {
     let pal = palette();
-    let dark = settings().dark_mode;
+    let dark = Palette::theme_is_dark(settings().theme);
     theme_brush(&BG_BRUSH_RAW, pal.bg);
     theme_brush(&EDIT_BRUSH_RAW, pal.edit_bg);
     let main = MAIN_HWND();
@@ -724,7 +735,7 @@ pub(crate) unsafe fn apply_theme() {
         &flag as *const _ as *const core::ffi::c_void,
         std::mem::size_of::<i32>() as u32,
     );
-    let bg = Palette::colorref(pal.surface) as isize;
+    let bg = Palette::colorref(pal.body_bg) as isize;
     let text = Palette::colorref(pal.text) as isize;
     send_msg(TABLE_HWND(), LVM_SETBKCOLOR, None, Some(LPARAM(bg)));
     send_msg(TABLE_HWND(), LVM_SETTEXTBKCOLOR, None, Some(LPARAM(bg)));
@@ -764,9 +775,22 @@ pub(crate) unsafe fn apply_theme() {
             ID_DARK_MODE as u32,
             MF_BYCOMMAND.0 | if dark { MF_CHECKED.0 } else { MF_UNCHECKED.0 },
         );
+        let _ = CheckMenuRadioItem(
+            menu,
+            ID_THEME_BASE as u32,
+            (ID_THEME_BASE + 4) as u32,
+            (ID_THEME_BASE + settings().theme.min(4) as usize) as u32,
+            MF_BYCOMMAND.0,
+        );
     }
     install_tree_icons();
     for raw in MENU_HWNDS.iter().chain(TOOLBAR_HWNDS.iter()) {
+        let h = hwnd_of(raw);
+        if !h.is_invalid() {
+            let _ = InvalidateRect(h, None, true);
+        }
+    }
+    for raw in [&CATEGORIES_LABEL_RAW, &CATEGORIES_CLOSE_RAW] {
         let h = hwnd_of(raw);
         if !h.is_invalid() {
             let _ = InvalidateRect(h, None, true);
@@ -932,6 +956,8 @@ unsafe fn paint_header(hwnd: HWND) {
     }
     let _ = MoveToEx(hdc, client.left, client.bottom - 1, None);
     let _ = LineTo(hdc, client.right, client.bottom - 1);
+    let _ = MoveToEx(hdc, client.left, client.top, None);
+    let _ = LineTo(hdc, client.right, client.top);
     let _ = SelectObject(hdc, old_pen);
     let _ = SelectObject(hdc, old_font);
     let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(pen.0));
@@ -1035,113 +1061,9 @@ unsafe extern "system" fn table_proc(
     r
 }
 
-/// One own-drawn 16x16 category icon on the tree background colour.
+/// One own SVG category icon (16x16 rendered) on the tree background.
 unsafe fn tree_icon_bitmap(kind: usize, bg_rgb: u32) -> HBITMAP {
-    let screen = GetDC(HWND::default());
-    let dc = CreateCompatibleDC(screen);
-    let bmp = CreateCompatibleBitmap(screen, 16, 16);
-    let _ = ReleaseDC(HWND::default(), screen);
-    let old = SelectObject(dc, windows::Win32::Graphics::Gdi::HGDIOBJ(bmp.0));
-    let bg = CreateSolidBrush(COLORREF(Palette::colorref(bg_rgb)));
-    let rc = RECT {
-        left: 0,
-        top: 0,
-        right: 16,
-        bottom: 16,
-    };
-    let _ = FillRect(dc, &rc, bg);
-    let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(bg.0));
-    let shape = |fill: u32, draw: &dyn Fn(HDC)| {
-        let brush = CreateSolidBrush(COLORREF(Palette::colorref(fill)));
-        let pen = CreatePen(PS_SOLID, 1, COLORREF(Palette::colorref(fill)));
-        let ob = SelectObject(dc, windows::Win32::Graphics::Gdi::HGDIOBJ(brush.0));
-        let op = SelectObject(dc, windows::Win32::Graphics::Gdi::HGDIOBJ(pen.0));
-        draw(dc);
-        let _ = SelectObject(dc, ob);
-        let _ = SelectObject(dc, op);
-        let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(brush.0));
-        let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(pen.0));
-    };
-    match kind {
-        1 => shape(0xD98E2B, &|dc| {
-            // compressed archive box + zipper
-            let _ = Rectangle(dc, 2, 3, 14, 14);
-            let _ = MoveToEx(dc, 8, 3, None);
-            let _ = LineTo(dc, 8, 14);
-        }),
-        2 => shape(0xE8EEF4, &|dc| {
-            let _ = Rectangle(dc, 4, 1, 13, 15);
-        }),
-        3 => shape(0x7B7BC0, &|dc| {
-            // music note
-            let _ = Ellipse(dc, 3, 10, 9, 15);
-            let _ = MoveToEx(dc, 9, 12, None);
-            let _ = LineTo(dc, 9, 2);
-            let _ = LineTo(dc, 13, 4);
-        }),
-        4 => shape(0x4A90C2, &|dc| {
-            // program window
-            let _ = Rectangle(dc, 2, 3, 14, 14);
-            let _ = MoveToEx(dc, 2, 6, None);
-            let _ = LineTo(dc, 14, 6);
-        }),
-        5 => shape(0x2FA85C, &|dc| {
-            // video play triangle
-            let pts = [
-                POINT { x: 5, y: 3 },
-                POINT { x: 13, y: 8 },
-                POINT { x: 5, y: 13 },
-            ];
-            let _ = Polygon(dc, &pts);
-        }),
-        6 => shape(0xD98E2B, &|dc| {
-            // unfinished clock
-            let _ = Ellipse(dc, 2, 2, 14, 14);
-            let _ = MoveToEx(dc, 8, 8, None);
-            let _ = LineTo(dc, 8, 4);
-            let _ = MoveToEx(dc, 8, 8, None);
-            let _ = LineTo(dc, 11, 9);
-        }),
-        7 => shape(0x2FA85C, &|dc| {
-            // finished check
-            let _ = Ellipse(dc, 2, 2, 14, 14);
-            let _ = MoveToEx(dc, 5, 8, None);
-            let _ = LineTo(dc, 7, 11);
-            let _ = LineTo(dc, 12, 5);
-        }),
-        8 => shape(0x2B9E9E, &|dc| {
-            // grabber globe
-            let _ = Ellipse(dc, 2, 2, 14, 14);
-            let _ = MoveToEx(dc, 2, 8, None);
-            let _ = LineTo(dc, 14, 8);
-            let _ = MoveToEx(dc, 8, 2, None);
-            let _ = LineTo(dc, 8, 14);
-        }),
-        9 => shape(0x8A94A6, &|dc| {
-            // queue list
-            for y in [4, 8, 12] {
-                let _ = Ellipse(dc, 2, y - 1, 5, y + 2);
-                let _ = MoveToEx(dc, 7, y, None);
-                let _ = LineTo(dc, 14, y);
-            }
-        }),
-        _ => shape(0xE3B341, &|dc| {
-            // folder (default / General / custom)
-            let _ = Rectangle(dc, 1, 5, 15, 14);
-            let _ = Rectangle(dc, 1, 3, 8, 6);
-        }),
-    }
-    if kind == 2 {
-        shape(0x4A90C2, &|dc| {
-            for y in [6, 9, 12] {
-                let _ = MoveToEx(dc, 6, y, None);
-                let _ = LineTo(dc, 11, y);
-            }
-        });
-    }
-    let _ = SelectObject(dc, old);
-    let _ = DeleteDC(dc);
-    bmp
+    bgra_dib(16, TREE_ICONS[kind.min(9)], false, Some(bg_rgb))
 }
 
 fn tree_icon_index(label: &str) -> i32 {
@@ -1172,7 +1094,7 @@ unsafe fn install_tree_icons() {
         return;
     }
     for kind in 0..10 {
-        let bmp = tree_icon_bitmap(kind, pal.surface);
+        let bmp = tree_icon_bitmap(kind, pal.body_bg);
         let _ = ImageList_Add(images, bmp, HBITMAP::default());
         let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(bmp.0));
     }
@@ -1424,6 +1346,22 @@ unsafe fn build_menu() -> HMENU {
 
     let view = CreatePopupMenu().unwrap_or_default();
     let _ = AppendMenuW(view, MF_STRING, ID_DARK_MODE, w!("Dark Mode"));
+    let theme_menu = CreatePopupMenu().unwrap_or_default();
+    for (i, label) in [
+        w!("Dark Classic"),
+        w!("Light Classic"),
+        w!("Dark Blue"),
+        w!("Light Green"),
+        w!("Dark Purple"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        debug_assert_eq!(THEME_NAMES[i].len() > 0, true);
+        let _ = AppendMenuW(theme_menu, MF_STRING, ID_THEME_BASE + i, label);
+    }
+    let _ = AppendMenuW(view, MF_POPUP, theme_menu.0 as usize, w!("Theme"));
+    let _ = AppendMenuW(view, MF_STRING, ID_TOGGLE_CATEGORIES, w!("Categories"));
     let _ = AppendMenuW(view, MF_SEPARATOR, 0, PCWSTR::null());
     let _ = AppendMenuW(view, MF_STRING, ID_SEARCH, w!("Search downloads..."));
     let _ = AppendMenuW(view, MF_STRING, ID_STATUS_FILTER, w!("Status filter..."));
@@ -1439,22 +1377,143 @@ unsafe fn build_menu() -> HMENU {
     menu
 }
 
-const TOOLBAR: [(&str, usize); 11] = [
-    ("Add URL", ID_ADD),
-    ("Resume", ID_RESUME),
-    ("Stop", ID_STOP),
-    ("Stop All", ID_STOP_ALL),
-    ("Delete", ID_DELETE),
-    ("Delete Completed", ID_CLEAR_COMPLETED),
-    ("Options", ID_OPTIONS),
-    ("Scheduler", ID_SCHEDULER),
-    ("Start Queue", ID_RESUME_ALL),
-    ("Stop Queue", ID_STOP_QUEUE),
-    ("Tell a Friend", ID_TELL_FRIEND),
+/// (label, command id, button width). Widths fit the full label —
+/// "Delete Completed" must not ellipsise (owner v0.6.1 screenshot).
+const TOOLBAR: [(&str, usize, i32); 11] = [
+    ("Add URL", ID_ADD, 72),
+    ("Resume", ID_RESUME, 72),
+    ("Stop", ID_STOP, 64),
+    ("Stop All", ID_STOP_ALL, 76),
+    ("Delete", ID_DELETE, 68),
+    ("Delete Completed", ID_CLEAR_COMPLETED, 118),
+    ("Options", ID_OPTIONS, 72),
+    ("Scheduler", ID_SCHEDULER, 84),
+    ("Start Queue", ID_RESUME_ALL, 98),
+    ("Stop Queue", ID_STOP_QUEUE, 98),
+    ("Tell a Friend", ID_TELL_FRIEND, 94),
 ];
 
-/// Owner-drawn toolbar button: own simple line icon + label below,
-/// dark strip like the owner reference (no IDM assets).
+// ---------------------------------------------------------------------
+// Own SVG icons (resources/icons/*.svg, owner-confirmed vector source;
+// scripts/render-icons.py renders them to premultiplied BGRA embedded
+// here — no BMP, no third-party assets).
+// ---------------------------------------------------------------------
+
+const TOOLBAR_ICONS: [&[u8]; 11] = [
+    include_bytes!("../../../resources/icons/rendered/toolbar-add-url-38.bgra"),
+    include_bytes!("../../../resources/icons/rendered/toolbar-resume-38.bgra"),
+    include_bytes!("../../../resources/icons/rendered/toolbar-stop-38.bgra"),
+    include_bytes!("../../../resources/icons/rendered/toolbar-stop-all-38.bgra"),
+    include_bytes!("../../../resources/icons/rendered/toolbar-delete-38.bgra"),
+    include_bytes!("../../../resources/icons/rendered/toolbar-delete-completed-38.bgra"),
+    include_bytes!("../../../resources/icons/rendered/toolbar-options-38.bgra"),
+    include_bytes!("../../../resources/icons/rendered/toolbar-scheduler-38.bgra"),
+    include_bytes!("../../../resources/icons/rendered/toolbar-start-queue-38.bgra"),
+    include_bytes!("../../../resources/icons/rendered/toolbar-stop-queue-38.bgra"),
+    include_bytes!("../../../resources/icons/rendered/toolbar-tell-friend-38.bgra"),
+];
+
+const TREE_ICONS: [&[u8]; 10] = [
+    include_bytes!("../../../resources/icons/rendered/tree-general-16.bgra"),
+    include_bytes!("../../../resources/icons/rendered/tree-compressed-16.bgra"),
+    include_bytes!("../../../resources/icons/rendered/tree-documents-16.bgra"),
+    include_bytes!("../../../resources/icons/rendered/tree-music-16.bgra"),
+    include_bytes!("../../../resources/icons/rendered/tree-programs-16.bgra"),
+    include_bytes!("../../../resources/icons/rendered/tree-video-16.bgra"),
+    include_bytes!("../../../resources/icons/rendered/tree-unfinished-16.bgra"),
+    include_bytes!("../../../resources/icons/rendered/tree-finished-16.bgra"),
+    include_bytes!("../../../resources/icons/rendered/tree-grabber-16.bgra"),
+    include_bytes!("../../../resources/icons/rendered/tree-queues-16.bgra"),
+];
+
+/// Build a 32bpp top-down DIB from premultiplied BGRA bytes, optionally
+/// greyed (disabled) and/or composited over a solid background.
+unsafe fn bgra_dib(size: i32, bytes: &[u8], grey: bool, bg: Option<u32>) -> HBITMAP {
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: size,
+            biHeight: -size,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    let bmp = CreateDIBSection(HDC::default(), &info, DIB_RGB_COLORS, &mut bits, None, 0)
+        .unwrap_or_default();
+    if bmp.is_invalid() || bits.is_null() {
+        return bmp;
+    }
+    let dst = std::slice::from_raw_parts_mut(bits as *mut u8, (size * size * 4) as usize);
+    let (br, bgc, bb) = bg
+        .map(|v| ((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF))
+        .unwrap_or((0, 0, 0));
+    for (d, src) in dst.chunks_exact_mut(4).zip(bytes.chunks_exact(4)) {
+        let (mut b, mut g, mut r, a) = (
+            u32::from(src[0]),
+            u32::from(src[1]),
+            u32::from(src[2]),
+            u32::from(src[3]),
+        );
+        if grey {
+            let lum = (r * 3 + g * 6 + b) / 10;
+            let v = (lum + 0x9A * a / 255) / 2;
+            r = v;
+            g = v;
+            b = v;
+        }
+        if bg.is_some() {
+            let inv = 255 - a;
+            r += br * inv / 255;
+            g += bgc * inv / 255;
+            b += bb * inv / 255;
+        }
+        d[0] = b.min(255) as u8;
+        d[1] = g.min(255) as u8;
+        d[2] = r.min(255) as u8;
+        d[3] = a as u8;
+    }
+    bmp
+}
+
+/// Alpha-blend an embedded SVG-rendered icon centred at (cx, cy).
+unsafe fn draw_svg_icon(hdc: HDC, cx: i32, cy: i32, size: i32, bytes: &[u8], grey: bool) {
+    let bmp = bgra_dib(size, bytes, grey, None);
+    if bmp.is_invalid() {
+        return;
+    }
+    let dc = CreateCompatibleDC(hdc);
+    let old = SelectObject(dc, windows::Win32::Graphics::Gdi::HGDIOBJ(bmp.0));
+    let _ = AlphaBlend(
+        hdc,
+        cx - size / 2,
+        cy - size / 2,
+        size,
+        size,
+        dc,
+        0,
+        0,
+        size,
+        size,
+        BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        },
+    );
+    let _ = SelectObject(dc, old);
+    let _ = DeleteDC(dc);
+    let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(bmp.0));
+}
+
+/// Owner-drawn toolbar button: own filled, colourful, detailed icon
+/// (~38px, no IDM assets) + full label below. Disabled buttons are
+/// greyed like the owner light reference; Start/Stop Queue carry a
+/// small dropdown triangle at the right.
 unsafe fn draw_toolbar_button(lparam: LPARAM) -> LRESULT {
     // DRAWITEMSTRUCT x64: CtlType4 CtlID4 itemID4 itemAction4 itemState4
     // pad4 hwndItem8 hDC8 rcItem16 itemData8
@@ -1468,117 +1527,65 @@ unsafe fn draw_toolbar_button(lparam: LPARAM) -> LRESULT {
     let _ = FillRect(hdc, &rc, bg);
     let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(bg.0));
     let pressed = state_bits & 0x0001 != 0; // ODS_SELECTED
-    let cx = (rc.left + rc.right) / 2;
-    let cy = rc.top + 24;
-    let accent = match ctl_id {
-        ID_ADD | ID_RESUME | ID_RESUME_ALL => 0x2FA85C,
-        ID_STOP | ID_STOP_ALL | ID_STOP_QUEUE | ID_DELETE | ID_CLEAR_COMPLETED => 0xC0504D,
-        ID_OPTIONS | ID_SCHEDULER => 0x7B7BC0,
-        _ => 0x4A90C2,
-    };
-    let pen = CreatePen(PS_SOLID, 3, COLORREF(Palette::colorref(accent)));
-    let old_pen = SelectObject(hdc, windows::Win32::Graphics::Gdi::HGDIOBJ(pen.0));
-    let hollow = GetStockObject(windows::Win32::Graphics::Gdi::NULL_BRUSH);
-    let old_brush = SelectObject(hdc, hollow);
+    let disabled = state_bits & 0x0004 != 0; // ODS_DISABLED
     let o = if pressed { 1 } else { 0 };
-    match ctl_id {
-        ID_ADD => {
-            let _ = MoveToEx(hdc, cx + o, cy - 13 + o, None);
-            let _ = LineTo(hdc, cx + o, cy + 13 + o);
-            let _ = MoveToEx(hdc, cx - 13 + o, cy + o, None);
-            let _ = LineTo(hdc, cx + 13 + o, cy + o);
-        }
-        ID_RESUME => {
-            let _ = Ellipse(hdc, cx - 14 + o, cy - 14 + o, cx + 14 + o, cy + 14 + o);
-            let _ = MoveToEx(hdc, cx - 4 + o, cy - 7 + o, None);
-            let _ = LineTo(hdc, cx + 7 + o, cy + o);
-            let _ = LineTo(hdc, cx - 4 + o, cy + 7 + o);
-        }
-        ID_RESUME_ALL => {
-            // stacked sheets + down arrow (Start Queue)
-            let _ = Rectangle(hdc, cx - 12 + o, cy - 13 + o, cx + 4 + o, cy + 5 + o);
-            let _ = Rectangle(hdc, cx - 4 + o, cy - 5 + o, cx + 12 + o, cy + 13 + o);
-            let _ = MoveToEx(hdc, cx + 4 + o, cy - 1 + o, None);
-            let _ = LineTo(hdc, cx + 4 + o, cy + 9 + o);
-            let _ = MoveToEx(hdc, cx + o, cy + 5 + o, None);
-            let _ = LineTo(hdc, cx + 4 + o, cy + 9 + o);
-            let _ = LineTo(hdc, cx + 8 + o, cy + 5 + o);
-        }
-        ID_STOP_QUEUE => {
-            // stacked sheets + stop bar (Stop Queue)
-            let _ = Rectangle(hdc, cx - 12 + o, cy - 13 + o, cx + 4 + o, cy + 5 + o);
-            let _ = Rectangle(hdc, cx - 4 + o, cy - 5 + o, cx + 12 + o, cy + 13 + o);
-            let _ = MoveToEx(hdc, cx + o, cy + 4 + o, None);
-            let _ = LineTo(hdc, cx + 8 + o, cy + 4 + o);
-        }
-        ID_STOP => {
-            let _ = Ellipse(hdc, cx - 14 + o, cy - 14 + o, cx + 14 + o, cy + 14 + o);
-            let _ = Rectangle(hdc, cx - 6 + o, cy - 6 + o, cx + 6 + o, cy + 6 + o);
-        }
-        ID_STOP_ALL => {
-            // hand-ish: palm rectangle + fingers
-            let _ = Rectangle(hdc, cx - 10 + o, cy - 2 + o, cx + 10 + o, cy + 14 + o);
-            for dx in [-9, -3, 3, 9] {
-                let _ = MoveToEx(hdc, cx + dx + o, cy - 2 + o, None);
-                let _ = LineTo(hdc, cx + dx + o, cy - 13 + o);
-            }
-        }
-        ID_DELETE | ID_CLEAR_COMPLETED => {
-            let _ = Rectangle(hdc, cx - 10 + o, cy - 8 + o, cx + 10 + o, cy + 14 + o);
-            let _ = MoveToEx(hdc, cx - 13 + o, cy - 8 + o, None);
-            let _ = LineTo(hdc, cx + 13 + o, cy - 8 + o);
-            let _ = MoveToEx(hdc, cx - 4 + o, cy - 13 + o, None);
-            let _ = LineTo(hdc, cx + 4 + o, cy - 13 + o);
-        }
-        ID_OPTIONS => {
-            let _ = Ellipse(hdc, cx - 9 + o, cy - 9 + o, cx + 9 + o, cy + 9 + o);
-            for (dx, dy) in [
-                (0, -14),
-                (0, 14),
-                (-14, 0),
-                (14, 0),
-                (-10, -10),
-                (10, 10),
-                (-10, 10),
-                (10, -10),
-            ] {
-                let _ = MoveToEx(hdc, cx + dx * 2 / 3 + o, cy + dy * 2 / 3 + o, None);
-                let _ = LineTo(hdc, cx + dx + o, cy + dy + o);
-            }
-        }
-        ID_SCHEDULER => {
-            let _ = Ellipse(hdc, cx - 14 + o, cy - 11 + o, cx + 14 + o, cy + 15 + o);
-            let _ = MoveToEx(hdc, cx + o, cy + 2 + o, None);
-            let _ = LineTo(hdc, cx + o, cy - 7 + o);
-            let _ = MoveToEx(hdc, cx + o, cy + 2 + o, None);
-            let _ = LineTo(hdc, cx + 7 + o, cy + 5 + o);
-        }
-        _ => {
-            // thumbs-up-ish outline for Tell a Friend
-            let _ = Rectangle(hdc, cx - 12 + o, cy - 2 + o, cx - 3 + o, cy + 13 + o);
-            let _ = MoveToEx(hdc, cx - 3 + o, cy + 10 + o, None);
-            let _ = LineTo(hdc, cx + 11 + o, cy + 10 + o);
-            let _ = LineTo(hdc, cx + 13 + o, cy - 4 + o);
-            let _ = LineTo(hdc, cx + 2 + o, cy - 4 + o);
-            let _ = LineTo(hdc, cx + 4 + o, cy - 13 + o);
-        }
+    let is_queue = ctl_id == ID_RESUME_ALL || ctl_id == ID_STOP_QUEUE;
+    let cx = (rc.left + rc.right) / 2 - if is_queue { 9 } else { 0 } + o;
+    let cy = rc.top + 27 + o;
+    // Own SVG icon, rendered (greyed when disabled), centred; queue
+    // buttons keep the small dropdown triangle at the right.
+    if let Some(idx) = TOOLBAR.iter().position(|(_, id, _)| *id == ctl_id) {
+        draw_svg_icon(hdc, cx, cy, 38, TOOLBAR_ICONS[idx], disabled);
     }
-    let _ = SelectObject(hdc, old_pen);
-    let _ = SelectObject(hdc, old_brush);
-    let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(pen.0));
-    // Label below icon, ellipsised like the reference.
+    if is_queue {
+        let brush = CreateSolidBrush(COLORREF(Palette::colorref(if disabled {
+            pal.muted
+        } else {
+            pal.text
+        })));
+        let pen = CreatePen(PS_SOLID, 1, COLORREF(Palette::colorref(pal.text)));
+        let ob = SelectObject(hdc, windows::Win32::Graphics::Gdi::HGDIOBJ(brush.0));
+        let op = SelectObject(hdc, windows::Win32::Graphics::Gdi::HGDIOBJ(pen.0));
+        let tri = [
+            POINT {
+                x: rc.right - 16,
+                y: cy - 2,
+            },
+            POINT {
+                x: rc.right - 6,
+                y: cy - 2,
+            },
+            POINT {
+                x: rc.right - 11,
+                y: cy + 4,
+            },
+        ];
+        let _ = Polygon(hdc, &tri);
+        let _ = SelectObject(hdc, ob);
+        let _ = SelectObject(hdc, op);
+        let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(brush.0));
+        let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(pen.0));
+    }
+    // Full label below icon — no ellipsis; widths fit (see TOOLBAR).
     let label = TOOLBAR
         .iter()
-        .find(|(_, id)| *id == ctl_id)
-        .map(|(l, _)| *l)
+        .find(|(_, id, _)| *id == ctl_id)
+        .map(|(l, _, _)| *l)
         .unwrap_or("");
     let mut text = wide(label);
     let text_len = text.len().saturating_sub(1);
-    SetTextColor(hdc, COLORREF(Palette::colorref(pal.text)));
+    SetTextColor(
+        hdc,
+        COLORREF(Palette::colorref(if disabled {
+            pal.muted
+        } else {
+            pal.text
+        })),
+    );
     SetBkMode(hdc, TRANSPARENT);
     let mut lrc = RECT {
         left: rc.left + 1,
-        top: rc.bottom - 26,
+        top: rc.bottom - 24,
         right: rc.right - 1,
         bottom: rc.bottom - 4,
     };
@@ -1586,7 +1593,7 @@ unsafe fn draw_toolbar_button(lparam: LPARAM) -> LRESULT {
         hdc,
         &mut text[..text_len],
         &mut lrc,
-        DT_CENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        DT_CENTER | DT_SINGLELINE,
     );
     LRESULT(1)
 }
@@ -1625,7 +1632,7 @@ unsafe fn on_create(hwnd: HWND) {
         set_hwnd(&MENU_HWNDS[i], btn);
     }
 
-    for (i, (label, id)) in TOOLBAR.iter().enumerate() {
+    for (i, (label, id, _)) in TOOLBAR.iter().enumerate() {
         let (label, id) = (*label, *id);
         let btn = create_child(
             w!("BUTTON"),
@@ -1638,6 +1645,26 @@ unsafe fn on_create(hwnd: HWND) {
         set_font(btn);
         set_hwnd(&TOOLBAR_HWNDS[i], btn);
     }
+    // "Categories" header strip with X close, like the reference.
+    let cat_label = create_child(
+        w!("STATIC"),
+        "Categories",
+        WINDOW_STYLE(0),
+        0,
+        hwnd,
+        hinstance,
+    );
+    set_font(cat_label);
+    set_hwnd(&CATEGORIES_LABEL_RAW, cat_label);
+    let cat_close = create_child(
+        w!("BUTTON"),
+        "x",
+        WINDOW_STYLE(BS_OWNERDRAW as u32),
+        ID_CAT_CLOSE,
+        hwnd,
+        hinstance,
+    );
+    set_hwnd(&CATEGORIES_CLOSE_RAW, cat_close);
     set_hwnd(
         &CATEGORY_HWND_RAW,
         create_child(
@@ -1702,7 +1729,7 @@ unsafe fn on_create(hwnd: HWND) {
         &STATUS_HWND_RAW,
         create_child(
             w!("msctls_statusbar32"),
-            "Ready",
+            "",
             WINDOW_STYLE(0),
             ID_STATUS,
             hwnd,
@@ -1726,7 +1753,13 @@ unsafe fn layout(hwnd: HWND) {
     let (w, h) = (rect.right, rect.bottom);
     let toolbar_h = MENU_H + TOOLBAR_H;
     let status_h = 24;
-    let tree_w = 152;
+    // Wide enough for "Main download queue" fully (v0.6.1 truncated
+    // it at 152px); header strip sits above the tree.
+    let tree_w = if CATEGORIES_VISIBLE.load(Ordering::Relaxed) {
+        196
+    } else {
+        0
+    };
     // Custom menu strip across the very top.
     let mut menu_x = 2;
     for (i, raw) in MENU_HWNDS.iter().enumerate() {
@@ -1737,17 +1770,50 @@ unsafe fn layout(hwnd: HWND) {
         }
         menu_x += bw;
     }
-    // Toolbar buttons below the menu strip.
-    let btn_w = 80;
+    // Toolbar buttons below the menu strip (per-button widths so
+    // "Delete Completed" fits in full).
+    let mut btn_x = 2;
     for (i, raw) in TOOLBAR_HWNDS.iter().enumerate() {
         let btn = hwnd_of(raw);
+        let btn_w = TOOLBAR[i].2;
         if !btn.is_invalid() {
-            let _ = MoveWindow(btn, 2 + i as i32 * btn_w, MENU_H + 2, btn_w, 76, true);
+            let _ = MoveWindow(btn, btn_x, MENU_H + 2, btn_w, TOOLBAR_H - 4, true);
         }
+        btn_x += btn_w;
     }
     let body_y = toolbar_h;
     let body_h = (h - toolbar_h - status_h).max(50);
-    let _ = MoveWindow(CATEGORY_HWND(), 2, body_y + 2, tree_w - 4, body_h - 4, true);
+    let cat_show = if tree_w > 0 { SW_SHOW } else { SW_HIDE };
+    for raw in [&CATEGORIES_LABEL_RAW, &CATEGORIES_CLOSE_RAW] {
+        let _ = ShowWindow(hwnd_of(raw), cat_show);
+    }
+    let _ = ShowWindow(CATEGORY_HWND(), cat_show);
+    if tree_w > 0 {
+        let _ = MoveWindow(
+            hwnd_of(&CATEGORIES_LABEL_RAW),
+            6,
+            body_y + 3,
+            tree_w - 30,
+            18,
+            true,
+        );
+        let _ = MoveWindow(
+            hwnd_of(&CATEGORIES_CLOSE_RAW),
+            tree_w - 22,
+            body_y + 2,
+            18,
+            18,
+            true,
+        );
+        let _ = MoveWindow(
+            CATEGORY_HWND(),
+            2,
+            body_y + 22,
+            tree_w - 4,
+            body_h - 24,
+            true,
+        );
+    }
     let _ = MoveWindow(
         TABLE_HWND(),
         tree_w + 2,
@@ -1835,14 +1901,7 @@ unsafe fn rebuild_category_list() {
     // TVM_DELETEITEM=0x1101 (TVI_ROOT=-0x10000), TVM_INSERTITEMW=0x1132,
     // TVM_EXPAND=0x1102 (TVE_EXPAND=2), TVM_SELECTITEM=0x110B (TVGN_CARET=9)
     send_msg(CATEGORY_HWND(), 0x1101, None, Some(LPARAM(-65536)));
-    let subs = [
-        "General",
-        "Compressed",
-        "Documents",
-        "Music",
-        "Programs",
-        "Video",
-    ];
+    let subs = ["Compressed", "Documents", "Music", "Programs", "Video"];
     let customs: Vec<String> = state()
         .custom_categories
         .lock()
@@ -1926,14 +1985,18 @@ unsafe fn rebuild_category_list() {
                 }
             }
         }
-        send_msg(CATEGORY_HWND(), 0x1102, Some(WPARAM(2)), Some(LPARAM(h)));
+        // Reference: only All Downloads starts expanded;
+        // Unfinished / Finished stay collapsed.
+        if root == "All Downloads" {
+            send_msg(CATEGORY_HWND(), 0x1102, Some(WPARAM(2)), Some(LPARAM(h)));
+        }
     }
     let g = insert(0, "Grabber projects", "All Downloads");
     let _ = g;
     let q = insert(0, "Queues", "All Downloads");
     insert(q, "Main download queue", "All Downloads");
     insert(q, "Synchronization", "All Downloads");
-    send_msg(CATEGORY_HWND(), 0x1102, Some(WPARAM(2)), Some(LPARAM(q)));
+    // Grabber projects / Queues start collapsed (reference).
     if let Ok(mut f) = TREE_FILTERS.lock() {
         *f = filters;
     }
@@ -2053,12 +2116,45 @@ unsafe fn refresh_table() {
             );
         }
     }
-    set_status(&format!(
-        "{} download(s)  |  Total speed: {}  |  JDM v{}",
-        items.len(),
-        format_speed(total_speed),
-        jdm_core::VERSION
-    ));
+    update_toolbar_state();
+    // Owner rejected count/total/speed/Ready status elements
+    // (2026-12-29); only the version stays.
+    let _ = total_speed;
+    set_status(&format!("JDM v{}", jdm_core::VERSION));
+}
+
+/// Grey out toolbar buttons with nothing to act on, like the
+/// reference (Resume/Stop/Stop All/Delete grey on an empty list).
+unsafe fn update_toolbar_state() {
+    let items = state().items.lock().map(|i| i.clone()).unwrap_or_default();
+    let resumable = items.iter().any(|i| {
+        matches!(
+            i.status,
+            DownloadStatus::Paused
+                | DownloadStatus::Stopped
+                | DownloadStatus::Error
+                | DownloadStatus::Queued
+        )
+    });
+    let active = items.iter().any(|i| {
+        matches!(
+            i.status,
+            DownloadStatus::Downloading | DownloadStatus::Probing
+        )
+    });
+    for (i, (_, id, _)) in TOOLBAR.iter().enumerate() {
+        let enabled = match *id {
+            ID_RESUME => resumable,
+            ID_STOP | ID_STOP_ALL => active,
+            ID_DELETE => !items.is_empty(),
+            _ => true,
+        };
+        let btn = hwnd_of(&TOOLBAR_HWNDS[i]);
+        if !btn.is_invalid() {
+            let _ = EnableWindow(btn, enabled);
+            let _ = InvalidateRect(btn, None, true);
+        }
+    }
 }
 
 unsafe fn selected_download_id() -> Option<i64> {
@@ -3971,6 +4067,15 @@ unsafe fn on_command(hwnd: HWND, id: usize) {
         return;
     }
     match id {
+        ID_CAT_CLOSE => {
+            CATEGORIES_VISIBLE.store(false, Ordering::Relaxed);
+            layout(hwnd);
+        }
+        ID_TOGGLE_CATEGORIES => {
+            let v = !CATEGORIES_VISIBLE.load(Ordering::Relaxed);
+            CATEGORIES_VISIBLE.store(v, Ordering::Relaxed);
+            layout(hwnd);
+        }
         ID_ADD => add_url_dialog(hwnd),
         ID_EXIT => {
             tray_remove();
@@ -4173,7 +4278,19 @@ unsafe fn on_command(hwnd: HWND, id: usize) {
         ID_ABOUT => dialogs::show_about(),
         ID_DARK_MODE => {
             let mut s = settings();
-            s.dark_mode = !s.dark_mode;
+            s.theme = if Palette::theme_is_dark(s.theme) {
+                1
+            } else {
+                0
+            };
+            s.dark_mode = Palette::theme_is_dark(s.theme);
+            let _ = save_ui_settings(s);
+            apply_theme();
+        }
+        id if (ID_THEME_BASE..ID_THEME_BASE + 5).contains(&id) => {
+            let mut s = settings();
+            s.theme = (id - ID_THEME_BASE) as u32;
+            s.dark_mode = Palette::theme_is_dark(s.theme);
             let _ = save_ui_settings(s);
             apply_theme();
         }
@@ -4203,7 +4320,24 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_DRAWITEM => {
             let ctl_id = *((lparam.0 as *const u8).add(4) as *const u32) as usize;
-            if (ID_MENU_BASE..ID_MENU_BASE + MENU_LABELS.len()).contains(&ctl_id) {
+            if ctl_id == ID_CAT_CLOSE {
+                let base = lparam.0 as *const u8;
+                let hdc = HDC(*(base.add(32) as *const isize) as *mut _);
+                let rc = *(base.add(40) as *const RECT);
+                let pal = palette();
+                let bg = CreateSolidBrush(COLORREF(Palette::colorref(pal.bg)));
+                let _ = FillRect(hdc, &rc, bg);
+                let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(bg.0));
+                let pen = CreatePen(PS_SOLID, 2, COLORREF(Palette::colorref(pal.text)));
+                let old_pen = SelectObject(hdc, windows::Win32::Graphics::Gdi::HGDIOBJ(pen.0));
+                let _ = MoveToEx(hdc, rc.left + 5, rc.top + 5, None);
+                let _ = LineTo(hdc, rc.right - 5, rc.bottom - 5);
+                let _ = MoveToEx(hdc, rc.right - 5, rc.top + 5, None);
+                let _ = LineTo(hdc, rc.left + 5, rc.bottom - 5);
+                let _ = SelectObject(hdc, old_pen);
+                let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(pen.0));
+                LRESULT(1)
+            } else if (ID_MENU_BASE..ID_MENU_BASE + MENU_LABELS.len()).contains(&ctl_id) {
                 let base = lparam.0 as *const u8;
                 let state_bits = *(base.add(16) as *const u32);
                 let hdc = HDC(*(base.add(32) as *const isize) as *mut _);
