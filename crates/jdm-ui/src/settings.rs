@@ -1,0 +1,507 @@
+//! Pure UI settings model (no Win32): defaults, validation, key/value
+//! (de)serialisation for the store, scheduler settings, registration
+//! format checks, and the light/dark palettes. Kept cross-platform so
+//! the logic is unit-tested on Linux; `win.rs` only binds controls.
+
+use jdm_core::{Schedule, DEFAULT_CONNECTIONS, MAX_CONNECTIONS};
+
+/// Colour palette as 0xRRGGBB values (DESIGN.md tokens: deep-green
+/// accent, white/dark-grey surface, near-black/near-white text).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Palette {
+    pub bg: u32,
+    pub surface: u32,
+    pub edit_bg: u32,
+    pub text: u32,
+    pub muted: u32,
+    pub accent: u32,
+    pub danger: u32,
+}
+
+pub const LIGHT: Palette = Palette {
+    bg: 0xF0F0F0,
+    surface: 0xFFFFFF,
+    edit_bg: 0xFFFFFF,
+    text: 0x1A1A1A,
+    muted: 0x5A5A5A,
+    accent: 0x1B7A43, // deep green
+    danger: 0xC0392B,
+};
+
+pub const DARK: Palette = Palette {
+    bg: 0x202020,
+    surface: 0x2B2B2B,
+    edit_bg: 0x333333,
+    text: 0xF2F2F2,
+    muted: 0xB0B0B0,
+    accent: 0x2FA85C,
+    danger: 0xE57373,
+};
+
+impl Palette {
+    pub fn for_dark(dark: bool) -> Self {
+        if dark {
+            DARK
+        } else {
+            LIGHT
+        }
+    }
+    /// Win32 COLORREF layout (0x00BBGGRR) for an 0xRRGGBB token.
+    pub fn colorref(rgb: u32) -> u32 {
+        let (r, g, b) = ((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+        r | (g << 8) | (b << 16)
+    }
+    /// Direct2D float colour (r, g, b, a) for an 0xRRGGBB token.
+    pub fn rgba_f32(rgb: u32) -> (f32, f32, f32, f32) {
+        (
+            ((rgb >> 16) & 0xFF) as f32 / 255.0,
+            ((rgb >> 8) & 0xFF) as f32 / 255.0,
+            (rgb & 0xFF) as f32 / 255.0,
+            1.0,
+        )
+    }
+}
+
+/// Everything the Options dialog edits. Persisted as `ui.*` keys in the
+/// store settings table; unknown/missing keys fall back to defaults.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UiSettings {
+    // General
+    pub start_with_windows: bool,
+    pub minimize_to_tray: bool,
+    pub close_to_tray: bool,
+    pub confirm_delete: bool,
+    pub play_sounds: bool,
+    pub capture_clipboard: bool,
+    // Downloads
+    pub connections: u32,
+    pub speed_limit_kbps: u32, // 0 = unlimited (persisted; engine cap is a later unit)
+    pub retry_count: u32,
+    pub timeout_secs: u32,
+    pub download_folder: String, // empty = Downloads\JDM default
+    pub file_types: String,
+    pub excluded_types: String,
+    // Connection / Proxy
+    pub proxy_mode: u32, // 0 none, 1 system, 2 manual
+    pub proxy_host: String,
+    pub proxy_port: u32,
+    pub user_agent: String,
+    pub connection_type: u32, // 0 LAN/broadband, 1 metered, 2 dial-up/VPN
+    // Browser integration (persisted; extension wiring is its own unit)
+    pub capture_chrome: bool,
+    pub capture_edge: bool,
+    pub capture_firefox: bool,
+    // Notifications / Appearance / Advanced
+    pub toast_on_complete: bool,
+    pub toast_on_error: bool,
+    pub dark_mode: bool,
+    pub language: String,
+    pub check_updates: bool,
+}
+
+impl Default for UiSettings {
+    fn default() -> Self {
+        Self {
+            start_with_windows: false,
+            minimize_to_tray: true,
+            close_to_tray: false,
+            confirm_delete: true,
+            play_sounds: false,
+            capture_clipboard: true,
+            connections: DEFAULT_CONNECTIONS,
+            speed_limit_kbps: 0,
+            retry_count: 5,
+            timeout_secs: 30,
+            download_folder: String::new(),
+            file_types: "zip rar 7z exe msi pdf mp3 mp4 mkv iso".into(),
+            excluded_types: String::new(),
+            proxy_mode: 0,
+            proxy_host: String::new(),
+            proxy_port: 8080,
+            user_agent: String::new(),
+            connection_type: 0,
+            capture_chrome: true,
+            capture_edge: true,
+            capture_firefox: true,
+            toast_on_complete: true,
+            toast_on_error: true,
+            dark_mode: false,
+            language: "English".into(),
+            check_updates: true,
+        }
+    }
+}
+
+impl UiSettings {
+    /// Clamp every numeric field into its supported range.
+    pub fn sanitized(mut self) -> Self {
+        self.connections = self.connections.clamp(1, MAX_CONNECTIONS);
+        self.speed_limit_kbps = self.speed_limit_kbps.min(1_000_000);
+        self.retry_count = self.retry_count.min(100);
+        self.timeout_secs = self.timeout_secs.clamp(1, 3600);
+        self.proxy_mode = self.proxy_mode.min(2);
+        self.connection_type = self.connection_type.min(2);
+        self.proxy_port = self.proxy_port.clamp(1, 65535);
+        self
+    }
+
+    pub fn to_pairs(&self) -> Vec<(&'static str, String)> {
+        let b = |v: bool| if v { "1".into() } else { "0".into() };
+        vec![
+            ("ui.start_with_windows", b(self.start_with_windows)),
+            ("ui.minimize_to_tray", b(self.minimize_to_tray)),
+            ("ui.close_to_tray", b(self.close_to_tray)),
+            ("ui.confirm_delete", b(self.confirm_delete)),
+            ("ui.play_sounds", b(self.play_sounds)),
+            ("ui.capture_clipboard", b(self.capture_clipboard)),
+            ("ui.connections", self.connections.to_string()),
+            ("ui.speed_limit_kbps", self.speed_limit_kbps.to_string()),
+            ("ui.retry_count", self.retry_count.to_string()),
+            ("ui.timeout_secs", self.timeout_secs.to_string()),
+            ("ui.download_folder", self.download_folder.clone()),
+            ("ui.file_types", self.file_types.clone()),
+            ("ui.excluded_types", self.excluded_types.clone()),
+            ("ui.proxy_mode", self.proxy_mode.to_string()),
+            ("ui.proxy_host", self.proxy_host.clone()),
+            ("ui.proxy_port", self.proxy_port.to_string()),
+            ("ui.user_agent", self.user_agent.clone()),
+            ("ui.connection_type", self.connection_type.to_string()),
+            ("ui.capture_chrome", b(self.capture_chrome)),
+            ("ui.capture_edge", b(self.capture_edge)),
+            ("ui.capture_firefox", b(self.capture_firefox)),
+            ("ui.toast_on_complete", b(self.toast_on_complete)),
+            ("ui.toast_on_error", b(self.toast_on_error)),
+            ("ui.dark_mode", b(self.dark_mode)),
+            ("ui.language", self.language.clone()),
+            ("ui.check_updates", b(self.check_updates)),
+        ]
+    }
+
+    pub fn from_lookup<F: Fn(&str) -> Option<String>>(get: F) -> Self {
+        let d = Self::default();
+        let b = |k: &str, dv: bool| match get(k).as_deref() {
+            Some("1") => true,
+            Some("0") => false,
+            _ => dv,
+        };
+        let n = |k: &str, dv: u32| get(k).and_then(|v| v.parse().ok()).unwrap_or(dv);
+        let s = |k: &str, dv: &str| get(k).unwrap_or_else(|| dv.to_string());
+        Self {
+            start_with_windows: b("ui.start_with_windows", d.start_with_windows),
+            minimize_to_tray: b("ui.minimize_to_tray", d.minimize_to_tray),
+            close_to_tray: b("ui.close_to_tray", d.close_to_tray),
+            confirm_delete: b("ui.confirm_delete", d.confirm_delete),
+            play_sounds: b("ui.play_sounds", d.play_sounds),
+            capture_clipboard: b("ui.capture_clipboard", d.capture_clipboard),
+            connections: n("ui.connections", d.connections),
+            speed_limit_kbps: n("ui.speed_limit_kbps", d.speed_limit_kbps),
+            retry_count: n("ui.retry_count", d.retry_count),
+            timeout_secs: n("ui.timeout_secs", d.timeout_secs),
+            download_folder: s("ui.download_folder", &d.download_folder),
+            file_types: s("ui.file_types", &d.file_types),
+            excluded_types: s("ui.excluded_types", &d.excluded_types),
+            proxy_mode: n("ui.proxy_mode", d.proxy_mode),
+            proxy_host: s("ui.proxy_host", &d.proxy_host),
+            proxy_port: n("ui.proxy_port", d.proxy_port),
+            user_agent: s("ui.user_agent", &d.user_agent),
+            connection_type: n("ui.connection_type", d.connection_type),
+            capture_chrome: b("ui.capture_chrome", d.capture_chrome),
+            capture_edge: b("ui.capture_edge", d.capture_edge),
+            capture_firefox: b("ui.capture_firefox", d.capture_firefox),
+            toast_on_complete: b("ui.toast_on_complete", d.toast_on_complete),
+            toast_on_error: b("ui.toast_on_error", d.toast_on_error),
+            dark_mode: b("ui.dark_mode", d.dark_mode),
+            language: s("ui.language", &d.language),
+            check_updates: b("ui.check_updates", d.check_updates),
+        }
+        .sanitized()
+    }
+}
+
+/// Scheduler dialog model. `days_mask` bit0=Sunday .. bit6=Saturday,
+/// matching `jdm_core::Schedule`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SchedulerSettings {
+    pub enabled: bool,
+    pub start_minute: u16,
+    pub stop_minute: Option<u16>,
+    pub days_mask: u8,
+    pub max_parallel: u32,
+    /// Persisted only in this unit: actually shutting the PC down needs
+    /// the cancellable countdown dialog (Phase 5 inventory), so the UI
+    /// never powers off silently.
+    pub shutdown_after_queue: bool,
+}
+
+impl Default for SchedulerSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            start_minute: 2 * 60,
+            stop_minute: Some(6 * 60),
+            days_mask: 0x7F,
+            max_parallel: 3,
+            shutdown_after_queue: false,
+        }
+    }
+}
+
+impl SchedulerSettings {
+    pub fn sanitized(mut self) -> Self {
+        self.start_minute %= 1440;
+        self.stop_minute = self.stop_minute.map(|m| m % 1440);
+        self.days_mask &= 0x7F;
+        self.max_parallel = self.max_parallel.clamp(1, 32);
+        self
+    }
+    pub fn schedule(&self) -> Schedule {
+        Schedule {
+            start_minute_of_day: self.start_minute,
+            stop_minute_of_day: self.stop_minute,
+            days_mask: self.days_mask,
+        }
+    }
+    /// Should the queue be running at this local time?
+    pub fn is_active(&self, weekday_sunday0: u8, minute_of_day: u16) -> bool {
+        self.enabled && self.schedule().is_active(weekday_sunday0, minute_of_day)
+    }
+    pub fn to_pairs(&self) -> Vec<(&'static str, String)> {
+        vec![
+            ("sched.enabled", (self.enabled as u8).to_string()),
+            ("sched.start_minute", self.start_minute.to_string()),
+            (
+                "sched.stop_minute",
+                self.stop_minute.map(|m| m.to_string()).unwrap_or_default(),
+            ),
+            ("sched.days_mask", self.days_mask.to_string()),
+            ("sched.max_parallel", self.max_parallel.to_string()),
+            (
+                "sched.shutdown_after",
+                (self.shutdown_after_queue as u8).to_string(),
+            ),
+        ]
+    }
+    pub fn from_lookup<F: Fn(&str) -> Option<String>>(get: F) -> Self {
+        let d = Self::default();
+        Self {
+            enabled: get("sched.enabled").as_deref() == Some("1"),
+            start_minute: get("sched.start_minute")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(d.start_minute),
+            stop_minute: match get("sched.stop_minute") {
+                Some(v) if !v.is_empty() => v.parse().ok().or(d.stop_minute),
+                Some(_) => None,
+                None => d.stop_minute,
+            },
+            days_mask: get("sched.days_mask")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(d.days_mask),
+            max_parallel: get("sched.max_parallel")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(d.max_parallel),
+            shutdown_after_queue: get("sched.shutdown_after").as_deref() == Some("1"),
+        }
+        .sanitized()
+    }
+}
+
+/// "HH:MM" (24-hour) -> minute of day. Accepts "2:05" too.
+pub fn parse_time_hhmm(text: &str) -> Option<u16> {
+    let (h, m) = text.trim().split_once(':')?;
+    let h: u16 = h.trim().parse().ok()?;
+    let m: u16 = m.trim().parse().ok()?;
+    if h > 23 || m > 59 {
+        return None;
+    }
+    Some(h * 60 + m)
+}
+
+pub fn format_time_hhmm(minute_of_day: u16) -> String {
+    format!("{:02}:{:02}", (minute_of_day / 60) % 24, minute_of_day % 60)
+}
+
+/// Registration form (our own flow: First name, Last name, Email,
+/// Serial key). This validates *format only*; verifying a key against
+/// JDM's own licensing algorithm is the licensing unit, not the UI.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RegistrationForm {
+    pub first_name: String,
+    pub last_name: String,
+    pub email: String,
+    pub serial: String,
+}
+
+impl RegistrationForm {
+    /// Human-readable problems; empty means the form is well-formed.
+    pub fn validate(&self) -> Vec<&'static str> {
+        let mut problems = Vec::new();
+        if self.first_name.trim().is_empty() {
+            problems.push("First name is required.");
+        }
+        if self.last_name.trim().is_empty() {
+            problems.push("Last name is required.");
+        }
+        if !valid_email(&self.email) {
+            problems.push("Email address looks invalid.");
+        }
+        if !valid_serial_format(&self.serial) {
+            problems.push("Serial key must look like XXXX-XXXX-XXXX-XXXX.");
+        }
+        problems
+    }
+    /// Non-reversible fingerprint so the full serial is never stored.
+    pub fn serial_fingerprint(&self) -> String {
+        let normalized: String = self
+            .serial
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_uppercase())
+            .collect();
+        // FNV-1a 64-bit; an identifier, not a security mechanism.
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in normalized.bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        format!("{hash:016x}")
+    }
+}
+
+pub fn valid_email(email: &str) -> bool {
+    let email = email.trim();
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !local.contains(char::is_whitespace)
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && !domain.contains(char::is_whitespace)
+        && domain.split('.').all(|part| !part.is_empty())
+}
+
+/// Our serial shape: four groups of four letters/digits, dash separated.
+pub fn valid_serial_format(serial: &str) -> bool {
+    let groups: Vec<&str> = serial.trim().split('-').collect();
+    groups.len() == 4
+        && groups
+            .iter()
+            .all(|g| g.len() == 4 && g.chars().all(|c| c.is_ascii_alphanumeric()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn settings_round_trip_through_pairs() {
+        let mut s = UiSettings {
+            dark_mode: true,
+            connections: 16,
+            proxy_mode: 2,
+            proxy_host: "127.0.0.1".into(),
+            download_folder: "D:\\Downloads".into(),
+            ..Default::default()
+        };
+        s = s.sanitized();
+        let map: HashMap<String, String> = s
+            .to_pairs()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        let back = UiSettings::from_lookup(|k| map.get(k).cloned());
+        assert_eq!(s, back);
+    }
+
+    #[test]
+    fn settings_clamp_and_defaults() {
+        let s = UiSettings::from_lookup(|k| match k {
+            "ui.connections" => Some("999".into()),
+            "ui.proxy_port" => Some("70000".into()),
+            "ui.dark_mode" => Some("junk".into()),
+            _ => None,
+        });
+        assert_eq!(s.connections, MAX_CONNECTIONS);
+        assert_eq!(s.proxy_port, 65535);
+        assert!(!s.dark_mode); // junk falls back to default
+        assert_eq!(s.retry_count, UiSettings::default().retry_count);
+    }
+
+    #[test]
+    fn scheduler_round_trip_and_active_window() {
+        let sched = SchedulerSettings {
+            enabled: true,
+            start_minute: 23 * 60,
+            stop_minute: Some(60),
+            days_mask: 0b000_0010, // Monday only
+            max_parallel: 99,
+            shutdown_after_queue: true,
+        }
+        .sanitized();
+        assert_eq!(sched.max_parallel, 32);
+        let map: HashMap<String, String> = sched
+            .to_pairs()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        assert_eq!(
+            sched,
+            SchedulerSettings::from_lookup(|k| map.get(k).cloned())
+        );
+        assert!(sched.is_active(1, 23 * 60 + 30)); // Mon 23:30, wraps midnight
+        assert!(sched.is_active(1, 30)); // Mon 00:30 still inside wrap
+        assert!(!sched.is_active(2, 23 * 60 + 30)); // Tuesday not selected
+        assert!(!sched.is_active(1, 12 * 60));
+        let off = SchedulerSettings {
+            enabled: false,
+            ..sched
+        };
+        assert!(!off.is_active(1, 23 * 60 + 30));
+    }
+
+    #[test]
+    fn time_parse_and_format() {
+        assert_eq!(parse_time_hhmm("02:05"), Some(125));
+        assert_eq!(parse_time_hhmm("2:5"), Some(125));
+        assert_eq!(parse_time_hhmm("24:00"), None);
+        assert_eq!(parse_time_hhmm("12:60"), None);
+        assert_eq!(parse_time_hhmm("noon"), None);
+        assert_eq!(format_time_hhmm(125), "02:05");
+        assert_eq!(format_time_hhmm(0), "00:00");
+    }
+
+    #[test]
+    fn registration_validation_and_fingerprint() {
+        let ok = RegistrationForm {
+            first_name: "Jubayer".into(),
+            last_name: "Hossain".into(),
+            email: "jubayer@example.com".into(),
+            serial: "AB12-CD34-EF56-GH78".into(),
+        };
+        assert!(ok.validate().is_empty());
+        let fp = ok.serial_fingerprint();
+        assert_eq!(fp.len(), 16);
+        assert!(!fp.contains("AB12"));
+        let bad = RegistrationForm {
+            email: "not-an-email".into(),
+            serial: "short".into(),
+            ..Default::default()
+        };
+        assert_eq!(bad.validate().len(), 4);
+        assert!(!valid_email("a@b"));
+        assert!(!valid_email("a b@c.d"));
+        assert!(valid_serial_format("abcd-1234-WXYZ-9999"));
+        assert!(!valid_serial_format("ABCD1234WXYZ9999"));
+    }
+
+    #[test]
+    fn palette_conversions() {
+        assert_eq!(Palette::colorref(0x1B7A43), 0x437A1B);
+        let (r, g, b, a) = Palette::rgba_f32(0xFF8000);
+        assert!((r - 1.0).abs() < 0.01 && (g - 0.502).abs() < 0.01 && b == 0.0 && a == 1.0);
+        assert_eq!(Palette::for_dark(true), DARK);
+        assert_eq!(Palette::for_dark(false), LIGHT);
+    }
+}

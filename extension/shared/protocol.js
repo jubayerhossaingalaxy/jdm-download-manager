@@ -1,0 +1,200 @@
+/*
+ * JDM shared extension protocol — single source of truth for Chrome/Edge
+ * (MV3 service worker), Firefox (MV3 event page), content script and popup.
+ * Plain classic script on purpose: it must load via importScripts() in a
+ * service worker, as a content-script file, via <script> in the popup,
+ * and via require() in Node tests. No build step, no dependencies.
+ *
+ * Wire schema mirrors crates/jdm-msghost (both sides validate).
+ * Privacy: cookies are NEVER sent to the native host.
+ */
+(function (global) {
+  "use strict";
+
+  var PROTOCOL_VERSION = 1;
+  var HOST_NAME = "com.jubayerhossain.jdm";
+  var MAX_URL_LEN = 8192;
+
+  // Capture extensions, aligned with jdm-core Category::defaults().
+  var CAPTURE_EXTENSIONS = [
+    // Compressed
+    "zip", "rar", "7z", "gz", "xz", "bz2", "tar",
+    // Documents
+    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "epub",
+    // Music
+    "mp3", "flac", "wav", "ogg", "m4a", "aac",
+    // Programs
+    "exe", "msi", "apk", "iso", "dmg",
+    // Video
+    "mp4", "mkv", "avi", "mov", "webm", "wmv",
+  ];
+
+  var VIDEO_EXTENSIONS = ["mp4", "mkv", "avi", "mov", "webm", "wmv", "m4v", "ts"];
+
+  function isHttpUrl(url) {
+    if (typeof url !== "string" || url.length === 0 || url.length > MAX_URL_LEN) return false;
+    if (/[\s\u0000-\u001f\u007f]/.test(url)) return false;
+    // Require a host immediately after the scheme. WHATWG URL would
+    // otherwise normalise "https:///no-host" into a host, while the
+    // Rust host rejects it — both sides must agree.
+    if (!/^https?:\/\/[^/?#]+/i.test(url)) return false;
+    try {
+      var parsed = new URL(url);
+      return (parsed.protocol === "http:" || parsed.protocol === "https:") && !!parsed.hostname;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function extensionOf(nameOrUrl) {
+    if (typeof nameOrUrl !== "string") return "";
+    var clean = nameOrUrl.split(/[?#]/)[0];
+    var lastSlash = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
+    var base = clean.slice(lastSlash + 1);
+    var dot = base.lastIndexOf(".");
+    if (dot <= 0 || dot === base.length - 1) return "";
+    return base.slice(dot + 1).toLowerCase();
+  }
+
+  function filenameFromUrl(url) {
+    if (!isHttpUrl(url)) return "";
+    try {
+      var parsed = new URL(url);
+      var base = parsed.pathname.split("/").filter(Boolean).pop() || "";
+      return sanitizeFilename(decodeURIComponent(base));
+    } catch (e) {
+      return "";
+    }
+  }
+
+  // Strip path separators and characters Windows forbids in file names.
+  function sanitizeFilename(name) {
+    if (typeof name !== "string") return "";
+    var clean = name
+      .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_")
+      .replace(/^\.+/, "")
+      .trim()
+      .slice(0, 200);
+    return clean === "." || clean === ".." ? "" : clean;
+  }
+
+  function hostOf(url) {
+    try {
+      return new URL(url).hostname.toLowerCase();
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function isExcludedHost(url, excludedHosts) {
+    var host = hostOf(url);
+    if (!host || !Array.isArray(excludedHosts)) return false;
+    return excludedHosts.some(function (entry) {
+      var e = String(entry || "").trim().toLowerCase().replace(/^\*\./, "");
+      return e && (host === e || host.endsWith("." + e));
+    });
+  }
+
+  /*
+   * Decide whether an automatic browser download should be captured.
+   * opts: { enabled, excludedHosts, captureExtensions, minSizeBytes }
+   * item: { url, filename, mime, size }
+   * Explicit user actions (context menu/popup/panel) bypass this check.
+   */
+  function shouldCapture(item, opts) {
+    opts = opts || {};
+    if (opts.enabled === false) return false;
+    if (!item || !isHttpUrl(item.url)) return false;
+    if (isExcludedHost(item.url, opts.excludedHosts)) return false;
+    var exts = Array.isArray(opts.captureExtensions) && opts.captureExtensions.length
+      ? opts.captureExtensions
+      : CAPTURE_EXTENSIONS;
+    var ext = extensionOf(item.filename || "") || extensionOf(item.url);
+    if (!ext || exts.indexOf(ext) === -1) return false;
+    if (typeof opts.minSizeBytes === "number" && opts.minSizeBytes > 0 &&
+        typeof item.size === "number" && item.size >= 0 && item.size < opts.minSizeBytes) {
+      return false;
+    }
+    return true;
+  }
+
+  function isVideoUrl(url) {
+    return isHttpUrl(url) && VIDEO_EXTENSIONS.indexOf(extensionOf(url)) !== -1;
+  }
+
+  var counter = 0;
+  function nextId() {
+    counter += 1;
+    return "jdm-" + Date.now().toString(36) + "-" + counter.toString(36);
+  }
+
+  function envelope(type, payload) {
+    return { v: PROTOCOL_VERSION, id: nextId(), type: type, payload: payload || {} };
+  }
+
+  function makePing() {
+    return envelope("ping", {});
+  }
+
+  function makeGetStatus() {
+    return envelope("get_status", {});
+  }
+
+  // fields: url (required), referer, pageUrl, filename, userAgent, mime,
+  // size, explicit. Unknown/unsafe fields (cookies!) are dropped here.
+  function makeDownload(fields) {
+    fields = fields || {};
+    if (!isHttpUrl(fields.url)) return null;
+    var payload = { url: fields.url, explicit: fields.explicit === true };
+    ["referer", "pageUrl"].forEach(function (key) {
+      if (isHttpUrl(fields[key])) payload[key] = fields[key];
+    });
+    var filename = sanitizeFilename(fields.filename || "") || filenameFromUrl(fields.url);
+    if (filename) payload.filename = filename;
+    if (typeof fields.userAgent === "string" && fields.userAgent.length <= 1024) {
+      payload.userAgent = fields.userAgent;
+    }
+    if (typeof fields.mime === "string" && fields.mime.length <= 256) {
+      payload.mime = fields.mime;
+    }
+    if (typeof fields.size === "number" && fields.size >= 0) {
+      payload.size = Math.floor(fields.size);
+    }
+    return envelope("download", payload);
+  }
+
+  function makeVideoCandidate(fields) {
+    fields = fields || {};
+    if (!isHttpUrl(fields.pageUrl)) return null;
+    var payload = { pageUrl: fields.pageUrl };
+    if (isHttpUrl(fields.mediaUrl)) payload.mediaUrl = fields.mediaUrl;
+    if (typeof fields.title === "string" && fields.title.trim()) {
+      payload.title = fields.title.trim().slice(0, 512);
+    }
+    return envelope("video_candidate", payload);
+  }
+
+  var api = {
+    PROTOCOL_VERSION: PROTOCOL_VERSION,
+    HOST_NAME: HOST_NAME,
+    CAPTURE_EXTENSIONS: CAPTURE_EXTENSIONS,
+    VIDEO_EXTENSIONS: VIDEO_EXTENSIONS,
+    isHttpUrl: isHttpUrl,
+    extensionOf: extensionOf,
+    filenameFromUrl: filenameFromUrl,
+    sanitizeFilename: sanitizeFilename,
+    hostOf: hostOf,
+    isExcludedHost: isExcludedHost,
+    shouldCapture: shouldCapture,
+    isVideoUrl: isVideoUrl,
+    makePing: makePing,
+    makeGetStatus: makeGetStatus,
+    makeDownload: makeDownload,
+    makeVideoCandidate: makeVideoCandidate,
+  };
+
+  global.JDMProtocol = api;
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = api;
+  }
+})(typeof globalThis !== "undefined" ? globalThis : this);

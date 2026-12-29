@@ -1,0 +1,256 @@
+/*
+ * JDM extension background logic.
+ * Chrome/Edge: MV3 service worker (protocol loaded via importScripts).
+ * Firefox: MV3 event page (manifest lists shared/protocol.js first).
+ * Own clean-room code; talks to crates/jdm-msghost via native messaging.
+ *
+ * Capture safety rule: a browser download is only cancelled after the
+ * native host has acknowledged the request. If JDM is not installed or
+ * not running, the browser download proceeds untouched and the badge
+ * shows "!" so the user knows capture is off.
+ */
+"use strict";
+
+if (typeof JDMProtocol === "undefined" && typeof importScripts === "function") {
+  importScripts("shared/protocol.js");
+}
+var P = JDMProtocol;
+
+var DEFAULT_SETTINGS = {
+  captureEnabled: true,
+  videoPanelEnabled: true,
+  excludedHosts: [],
+  minSizeBytes: 0,
+};
+
+function getSettings() {
+  return new Promise(function (resolve) {
+    chrome.storage.local.get(DEFAULT_SETTINGS, function (items) {
+      resolve(Object.assign({}, DEFAULT_SETTINGS, items || {}));
+    });
+  });
+}
+
+function setBadge(text, title) {
+  try {
+    chrome.action.setBadgeText({ text: text || "" });
+    if (title) chrome.action.setTitle({ title: title });
+  } catch (e) {
+    /* badge is cosmetic; never break capture over it */
+  }
+}
+
+/* One short-lived native connection per message: simple, and the host
+ * (jdm-msghost) spools the request even if the JDM window is closed. */
+function sendToHost(message) {
+  return new Promise(function (resolve, reject) {
+    if (!message) {
+      reject(new Error("invalid request"));
+      return;
+    }
+    var port;
+    try {
+      port = chrome.runtime.connectNative(P.HOST_NAME);
+    } catch (e) {
+      reject(e);
+      return;
+    }
+    var settled = false;
+    var timer = setTimeout(function () {
+      if (!settled) {
+        settled = true;
+        try { port.disconnect(); } catch (e) {}
+        reject(new Error("JDM native host timed out"));
+      }
+    }, 5000);
+    port.onMessage.addListener(function (reply) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { port.disconnect(); } catch (e) {}
+      if (reply && reply.ok) resolve(reply);
+      else reject(new Error((reply && reply.error) || "JDM rejected the request"));
+    });
+    port.onDisconnect.addListener(function () {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      var err = chrome.runtime.lastError;
+      reject(new Error(err ? err.message : "JDM native host disconnected"));
+    });
+    port.postMessage(message);
+  });
+}
+
+function pingHost() {
+  return sendToHost(P.makePing()).then(
+    function (reply) {
+      setBadge("", "Jubayer Download Manager — connected");
+      return { connected: true, hostVersion: reply.hostVersion || "" };
+    },
+    function (err) {
+      setBadge("!", "Jubayer Download Manager — app not reachable");
+      return { connected: false, error: String(err && err.message || err) };
+    }
+  );
+}
+
+function queueDownload(fields) {
+  var message = P.makeDownload(fields);
+  if (!message) return Promise.reject(new Error("only http/https downloads can be sent to JDM"));
+  return sendToHost(message);
+}
+
+/* ---- Automatic capture of browser downloads ---- */
+chrome.downloads.onCreated.addListener(function (item) {
+  if (!item || item.state !== "in_progress") return;
+  getSettings().then(function (settings) {
+    var candidate = {
+      url: item.finalUrl || item.url,
+      filename: item.filename || "",
+      mime: item.mime || "",
+      size: typeof item.fileSize === "number" && item.fileSize >= 0 ? item.fileSize : undefined,
+    };
+    if (!P.shouldCapture(candidate, {
+      enabled: settings.captureEnabled,
+      excludedHosts: settings.excludedHosts,
+      minSizeBytes: settings.minSizeBytes,
+    })) {
+      return;
+    }
+    queueDownload({
+      url: candidate.url,
+      referer: item.referrer || undefined,
+      filename: candidate.filename,
+      mime: candidate.mime || undefined,
+      size: candidate.size,
+      userAgent: navigator.userAgent,
+      explicit: false,
+    }).then(
+      function () {
+        // Host acknowledged: now it is safe to stop the browser copy.
+        chrome.downloads.cancel(item.id, function () {
+          chrome.downloads.erase({ id: item.id }, function () {});
+        });
+        setBadge("", "Jubayer Download Manager — connected");
+      },
+      function () {
+        // JDM unreachable: leave the browser download completely alone.
+        setBadge("!", "Jubayer Download Manager — app not reachable, browser download kept");
+      }
+    );
+  });
+});
+
+/* ---- Context menus (explicit user action) ---- */
+function createMenus() {
+  chrome.contextMenus.removeAll(function () {
+    chrome.contextMenus.create({
+      id: "jdm-download-link",
+      title: "Download with JDM",
+      contexts: ["link"],
+    });
+    chrome.contextMenus.create({
+      id: "jdm-download-media",
+      title: "Download media with JDM",
+      contexts: ["video", "audio"],
+    });
+    chrome.contextMenus.create({
+      id: "jdm-download-page-media",
+      title: "Find videos on this page with JDM",
+      contexts: ["page"],
+    });
+  });
+}
+chrome.runtime.onInstalled.addListener(function () {
+  createMenus();
+  pingHost();
+});
+chrome.runtime.onStartup.addListener(function () {
+  createMenus();
+  pingHost();
+});
+
+chrome.contextMenus.onClicked.addListener(function (info, tab) {
+  var pageUrl = (tab && tab.url) || info.pageUrl;
+  if (info.menuItemId === "jdm-download-link" && info.linkUrl) {
+    queueDownload({
+      url: info.linkUrl,
+      referer: pageUrl,
+      pageUrl: pageUrl,
+      userAgent: navigator.userAgent,
+      explicit: true,
+    }).catch(function () { pingHost(); });
+  } else if (info.menuItemId === "jdm-download-media" && info.srcUrl) {
+    queueDownload({
+      url: info.srcUrl,
+      referer: pageUrl,
+      pageUrl: pageUrl,
+      userAgent: navigator.userAgent,
+      explicit: true,
+    }).catch(function () { pingHost(); });
+  } else if (info.menuItemId === "jdm-download-page-media") {
+    var message = P.makeVideoCandidate({ pageUrl: pageUrl, title: tab && tab.title });
+    if (message) sendToHost(message).catch(function () { pingHost(); });
+  }
+});
+
+/* ---- Messages from content script and popup ---- */
+chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
+  if (!request || typeof request.kind !== "string") return false;
+  var pageUrl = (sender.tab && sender.tab.url) || request.pageUrl;
+
+  if (request.kind === "jdm-video") {
+    var videoMsg = P.makeVideoCandidate({
+      pageUrl: pageUrl,
+      mediaUrl: request.mediaUrl,
+      title: request.title,
+    });
+    if (!videoMsg) {
+      sendResponse({ ok: false, error: "no downloadable video found" });
+      return false;
+    }
+    sendToHost(videoMsg).then(
+      function () { sendResponse({ ok: true }); },
+      function (err) {
+        pingHost();
+        sendResponse({ ok: false, error: String(err && err.message || err) });
+      }
+    );
+    return true; // async response
+  }
+
+  if (request.kind === "jdm-add-url") {
+    queueDownload({
+      url: request.url,
+      pageUrl: pageUrl,
+      userAgent: navigator.userAgent,
+      explicit: true,
+    }).then(
+      function () { sendResponse({ ok: true }); },
+      function (err) { sendResponse({ ok: false, error: String(err && err.message || err) }); }
+    );
+    return true;
+  }
+
+  if (request.kind === "jdm-status") {
+    Promise.all([pingHost(), getSettings()]).then(function (results) {
+      sendResponse({ ok: true, status: results[0], settings: results[1] });
+    });
+    return true;
+  }
+
+  if (request.kind === "jdm-settings") {
+    var next = {};
+    if (typeof request.captureEnabled === "boolean") next.captureEnabled = request.captureEnabled;
+    if (typeof request.videoPanelEnabled === "boolean") {
+      next.videoPanelEnabled = request.videoPanelEnabled;
+    }
+    chrome.storage.local.set(next, function () {
+      sendResponse({ ok: true });
+    });
+    return true;
+  }
+
+  return false;
+});

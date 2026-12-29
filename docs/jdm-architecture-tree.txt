@@ -1,0 +1,438 @@
+Jubayer Download Manager (JDM) — Modern Modular Architecture
+==============================================================
+নোট: docs/ + AI file এখনই আছে; crates/ + extension/ + installer/ হলো
+build-এর পরিকল্পিত কাঠামো (src/ খালি, crates/ দিয়েই শুরু হবে)।
+নিয়ম: clean-room নিজের code, Rust native, কম dependency,
+no Slint/egui/webview/yt-dlp/ffmpeg/torrent, WinDivert mandatory,
+extension-ই main capture, sparse-file write (assembly নেই),
+Range probe-ই split-এর মূল শর্ত, default connection সংযত, max 32।
+
+Future-proof নীতি:
+  1. প্রতি module আলাদা crate — একটা বদলালে বাকিগুলো ভাঙে না
+  2. Engine UI চেনে না, UI engine-এর event শোনে (event-driven)
+  3. সব protocol versioned (extension/msghost/update) — পুরনো চলবে
+  4. DB migration ধাপে ধাপে — পুরনো jdm.db কখনো নষ্ট হবে না
+  5. HTTP/3 → HTTP/2 → HTTP/1.1 fallback — server যেটা দেয়
+  6. x64 + ARM64 দুই build, একই source
+  7. Feature flag — নতুন feature বন্ধ রেখে ship করা যায়
+  8. Signed update + rollback — খারাপ update এলে ফেরত যাওয়া যায়
+
+jdm-download-manager/
+|   🦀 Cargo.toml                   <- Rust workspace (সব crate একসাথে)
+|   🦀 Cargo.lock                   <- dependency version lock
+|   🦀 rust-toolchain.toml          <- Rust version pin (stable)
+|   🦀 rustfmt.toml                 <- code format নিয়ম
+|   🦀 clippy.toml                  <- lint নিয়ম (zero warning gate)
+|   📖 README.md                    <- project পরিচিতি
+|   📖 CHANGELOG.md                 <- version ইতিহাস
+|   📖 LICENSE                      <- নিজের license
+|   📖 SECURITY.md                  <- security policy
+|   📖 CONTRIBUTING.md              <- অবদানের নিয়ম
+|
++---🤖 AI files (নিয়ম এক জায়গায়, বাকি pointer)
+|   🤖 AGENTS.md                    <- মূল rulebook (clean-room, সৎ report)
+|   🤖 CLAUDE.md                    <- session শুরুর route
+|   🤖 CONVENTIONS.md               <- Rust code habit
+|   🤖 DESIGN.md                    <- UI design token + নিয়ম
+|   🤖 REVIEW.md                    <- delivery checklist
+|   🤖 GEMINI.md                    <- Gemini pointer
+|   🤖 QWEN.md                      <- Qwen pointer
+|   🤖 PRODUCT.md                   <- product promise
+|   🤖 ROADMAP.md                   <- ধাপে ধাপে পরিকল্পনা
+|   🤖 .cursorrules                 <- Cursor pointer
+|   🤖 .aider.conf.yml              <- Aider read-only context
+|   +---🤖 .claude/
+|   |       🤖 README.md            <- Claude pointer
+|   +---🤖 .cursor/
+|   |       🤖 README.md            <- Cursor pointer
+|   |       \---🤖 rules/
+|   |               🤖 jdm.mdc      <- Cursor always-apply rules
+|   \---📁 roadmap/
+|           📖 README.md            <- roadmap pointer
+|
++---🦀 crates/ (Rust workspace — প্রতি module আলাদা)
+|   |
+|   +---🦀 jdm-core/                <- shared type, কোনো UI/network নয়
+|   |   |   🦀 Cargo.toml           <- crate manifest
+|   |   \---🦀 src/
+|   |           🦀 lib.rs           <- public API
+|   |           🦀 types.rs         <- DownloadId, Segment, Status
+|   |           🦀 error.rs         <- একটাই error type
+|   |           🦀 events.rs        <- engine → UI event
+|   |           🦀 category.rs      <- category নিয়ম (extension দেখে)
+|   |           🦀 filetype.rs      <- file type চেনা
+|   |           🦀 url.rs           <- URL parse/normalize
+|   |           🦀 protocol.rs      <- versioned message envelope
+|   |
+|   +---⚡ jdm-engine/              <- download heart (UI চেনে না)
+|   |   |   🦀 Cargo.toml           <- rustls, brotli, zstd dependency
+|   |   \---🦀 src/
+|   |           🦀 lib.rs           <- engine API
+|   |           🦀 probe.rs         <- HEAD/Range 0-0 probe, ETag
+|   |           🦀 segment.rs       <- dynamic split পরিকল্পনা
+|   |           🦀 worker.rs        <- এক connection = এক worker
+|   |           🦀 pool.rs          <- connection pool + reuse
+|   |           🦀 http1.rs         <- HTTP/1.1 নিজের client
+|   |           🦀 http2.rs         <- HTTP/2 client
+|   |           🦀 http3.rs         <- HTTP/3 QUIC (fallback সহ)
+|   |           🔒 tls.rs           <- rustls TLS 1.3
+|   |           📡 ftp.rs           <- FTP/FTPS (REST resume)
+|   |           🌐 proxy.rs         <- SOCKS5 + HTTP proxy + PAC
+|   |           🔐 auth.rs          <- Basic/Digest/NTLM
+|   |           🗜️ decompress.rs    <- Brotli + Zstd + gzip
+|   |           🦀 sparse.rs        <- sparse file সরাসরি offset write
+|   |           🦀 resume.rs        <- crash-safe resume state
+|   |           🦀 speed.rs         <- token bucket limiter + EMA
+|   |           🦀 host_limit.rs    <- server connection limit শেখা
+|   |           🦀 retry.rs         <- backoff + error শ্রেণি
+|   |           🦀 checksum.rs      <- SHA-256 যাচাই
+|   |           🎬 hls.rs           <- HLS m3u8 segment queue
+|   |           🎬 dash.rs          <- DASH/MPD segment queue
+|   |
+|   +---🗄️ jdm-store/               <- সব state এক জায়গায়
+|   |   |   🦀 Cargo.toml           <- rusqlite (bundled SQLite)
+|   |   \---🦀 src/
+|   |           🦀 lib.rs           <- store API
+|   |           🗄️ schema.rs        <- downloads/segments/queues table
+|   |           🗄️ migrations.rs    <- ধাপে ধাপে DB upgrade
+|   |           🗄️ downloads.rs     <- download CRUD
+|   |           🗄️ settings.rs      <- settings save/load
+|   |           🗄️ history.rs       <- history + folder history
+|   |           🔐 secrets.rs       <- DPAPI দিয়ে cookie/password
+|   |
+|   +---🎨 jdm-ui/                  <- নিজের custom UI (Slint/egui নয়)
+|   |   |   🦀 Cargo.toml           <- windows crate dependency
+|   |   \---🦀 src/
+|   |           🦀 lib.rs           <- UI API
+|   |           🪟 window.rs        <- Win32 main window
+|   |           🎨 render.rs        <- Direct2D আঁকা
+|   |           🔤 text.rs          <- DirectWrite (Bangla shaping)
+|   |           🧰 toolbar.rs       <- IDM-feel toolbar
+|   |           🌳 category_tree.rs <- বাঁদিকের category/queue tree
+|   |           📋 table.rs         <- virtualized download table
+|   |           🪟 dialogs.rs       <- Add/Progress/Options dialog
+|   |           ⏰ scheduler_ui.rs  <- scheduler dialog
+|   |           🔗 grabber_ui.rs    <- site grabber dialog
+|   |           🔐 register_ui.rs   <- First/Last name, Email, Serial
+|   |           📖 about_ui.rs      <- About + version
+|   |           🔔 tray.rs          <- system tray + toast notify
+|   |           🌙 theme.rs         <- dark/light token
+|   |           🌍 i18n.rs          <- .lng language loader
+|   |           🖥️ dpi.rs           <- DPI/multi-monitor fit
+|   |
+|   +---🦀 jdm-app/                 <- JDM.exe (x64 + ARM64)
+|   |   |   🦀 Cargo.toml           <- bin crate manifest
+|   |   \---🦀 src/
+|   |           🦀 main.rs          <- entry, single instance
+|   |           📋 clipboard.rs     <- clipboard link monitor
+|   |           ⌨️ hotkey.rs        <- global hotkey
+|   |           🦀 autostart.rs     <- Windows login auto-start
+|   |
+|   +---🟪 jdm-msghost/             <- JDMMsgHost.exe (পাতলা bridge)
+|   |   |   🦀 Cargo.toml           <- bin crate manifest
+|   |   \---🦀 src/
+|   |           🦀 main.rs          <- stdin/stdout native messaging
+|   |           🦀 framing.rs       <- 4-byte length framing
+|   |           🦀 pipe.rs          <- named pipe → JDM.exe
+|   |
+|   +---🟦 jdm-netmon/              <- JDMNetMon (WinDivert mandatory)
+|   |   |   🦀 Cargo.toml           <- bin/dll crate manifest
+|   |   +---🦀 src/
+|   |   |       🦀 lib.rs           <- netmon API
+|   |   |       🟦 windivert.rs    <- WinDivert FFI (unsafe এখানেই)
+|   |   |       🟦 filter.rs       <- সরু filter (শুধু নতুন connection)
+|   |   |       🟦 events.rs       <- connection event → app
+|   |   \---🟦 vendor/              <- signed driver (নিজের kernel code নয়)
+|   |           🟦 WinDivert.dll    <- user-mode library
+|   |           🟦 WinDivert64.sys  <- signed driver x64
+|   |           🟦 WinDivert32.sys  <- signed driver 32
+|   |           🟦 WinDivertARM64.sys <- signed driver ARM64
+|   |           🟦 WinDivert.cat    <- signed catalog
+|   |           🟦 WinDivert.inf    <- driver install file
+|   |           📖 WinDivert-license.txt <- LGPL license
+|   |
+|   +---⏰ jdm-scheduler/           <- queue + সময়মতো download
+|   |   |   🦀 Cargo.toml           <- crate manifest
+|   |   \---🦀 src/
+|   |           🦀 lib.rs           <- scheduler API
+|   |           ⏰ queue.rs         <- queue, parallel সীমা
+|   |           ⏰ schedule.rs      <- start/stop সময়, পুনরাবৃত্তি
+|   |           ⏰ shutdown.rs      <- শেষে PC shutdown (সতর্কতা সহ)
+|   |
+|   +---🔐 jdm-license/             <- নিজের licensing (IDM serial নয়)
+|   |   |   🦀 Cargo.toml           <- hmac/sha2 dependency
+|   |   +---🦀 src/
+|   |   |       🦀 lib.rs           <- license API
+|   |   |       🔐 trial.rs         <- 30 দিন trial, clock rollback যাচাই
+|   |   |       🔐 serial.rs        <- নিজের signed serial যাচাই
+|   |   |       🔐 register.rs      <- নাম/email/serial সংরক্ষণ
+|   |   |       🔐 activation.rs    <- online token (ভবিষ্যৎ Ed25519)
+|   |   \---🔐 tools/
+|   |           🔐 keygen.rs        <- seller keygen (ship হবে না)
+|   |
+|   +---🔄 jdm-update/              <- auto-update
+|   |   |   🦀 Cargo.toml           <- crate manifest
+|   |   \---🦀 src/
+|   |           🦀 lib.rs           <- update API
+|   |           🔄 checker.rs       <- নতুন version খোঁজা
+|   |           🔐 verify.rs        <- signature যাচাই
+|   |           🔄 apply.rs         <- installer চালানো + rollback
+|   |
+|   +---🖱️ jdm-shell/               <- JDMShellExt (Explorer menu)
+|   |   |   🦀 Cargo.toml           <- cdylib crate manifest
+|   |   \---🦀 src/
+|   |           🖱️ lib.rs           <- COM shell extension
+|   |           🖱️ menu.rs          <- right-click "Download with JDM"
+|   |
+|   +---🔗 jdm-grabber/             <- JDMGrHlp (site grabber)
+|   |   |   🦀 Cargo.toml           <- bin crate manifest
+|   |   \---🦀 src/
+|   |           🦀 main.rs          <- আলাদা process (crash আলাদা)
+|   |           🔗 crawler.rs       <- depth অনুযায়ী page ঘোরা
+|   |           🔗 extract.rs       <- link বের করা + filter
+|   |
+|   +---🦀 jdm-broker/              <- jdmBroker.exe
+|   |       🦀 Cargo.toml           <- bin crate manifest
+|   |       \---🦀 src/
+|   |               🦀 main.rs      <- integrity level bridge
+|   |
+|   \---🦀 jdm-integrator/          <- JDMIntegrator64.exe
+|           🦀 Cargo.toml           <- bin crate manifest
+|           \---🦀 src/
+|                   🦀 main.rs      <- browser registration যাচাই
+|
++---🟩 extension/ (এক source, তিন package)
+|   +---🟩 chrome-edge/             <- MV3 (Chrome + Edge)
+|   |       🟩 manifest.json        <- MV3 manifest
+|   |       🟩 service-worker.js    <- download/video capture সিদ্ধান্ত
+|   |       🎬 content.js           <- video button overlay
+|   |       🟩 popup.html           <- popup UI
+|   |       🟩 popup.js             <- popup logic
+|   |       🎨 icons/               <- extension icon (নিজের)
+|   |       🌍 _locales/            <- extension ভাষা
+|   +---🦊 firefox/                 <- Firefox package
+|   |       🦊 manifest.json        <- Firefox manifest
+|   |       🦊 background.js        <- capture logic (shared)
+|   |       🎬 content.js           <- video button overlay
+|   \---🟪 shared/
+|           🟪 protocol.js          <- msghost protocol (versioned)
+|           🟪 capture-rules.js     <- কোন link ধরবে, exclusion
+|
++---📦 installer/ (Inno Setup)
+|       📦 jdm.iss                  <- Inno Setup script (admin, LZMA2)
+|       📦 components.iss           <- driver/browser component বাছাই
+|       📦 driver.iss               <- WinDivert service install
+|       📦 browser.iss              <- native messaging registry
+|       🎨 wizard/                  <- নিজের wizard ছবি
+|       🌍 languages/               <- installer ভাষা (.isl)
+|       🛠️ build.ps1                <- x64/ARM64 build + package
+|
++---🎨 resources/ (নিজের asset, IDM-এর নয়)
+|   +---🎨 icons/
+|   |       🎨 jdm.ico              <- app icon (নিজের)
+|   |       🎨 tray.ico             <- tray icon
+|   +---🎨 Toolbar/
+|   |       🎨 3d_large_3.bmp       <- toolbar বড় icon
+|   |       🎨 3d_largeHot_3.bmp    <- toolbar hover
+|   |       🎨 3d_large_3_hdpi15.bmp <- HiDPI বড়
+|   |       🎨 3d_largeHot_3_hdpi15.bmp <- HiDPI hover
+|   |       🎨 3d_small_3.bmp       <- toolbar ছোট icon
+|   |       🎨 3d_smallHot_3.bmp    <- ছোট hover
+|   |       🎨 3d_style_3.tbi       <- toolbar style
+|   +---📖 help/ (HTML, .chm নয়)
+|   |       📖 jdm.html             <- main help (offline)
+|   |       🔗 grabber.html         <- grabber help
+|   |       📖 scheduler.html       <- scheduler help
+|   |       📖 tutor.html           <- tutorial help
+|   \---🌍 Languages/               <- .lng ভাষা file (সব)
+|           🌍 jdm_ar.lng
+|           🌍 jdm_ba.lng
+|           🌍 jdm_be.lng
+|           🌍 jdm_bg.lng
+|           🌍 jdm_bn.lng
+|           🌍 jdm_chn2.lng
+|           🌍 jdm_cht.lng
+|           🌍 jdm_cz.lng
+|           🌍 jdm_de.lng
+|           🌍 jdm_dk.lng
+|           🌍 jdm_en.lng
+|           🌍 jdm_es.lng
+|           🌍 jdm_et.lng
+|           🌍 jdm_fa.lng
+|           🌍 jdm_fi.lng
+|           🌍 jdm_fr.lng
+|           🌍 jdm_ge.lng
+|           🌍 jdm_gr.lng
+|           🌍 jdm_hi.lng
+|           🌍 jdm_hu.lng
+|           🌍 jdm_id.lng
+|           🌍 jdm_it.lng
+|           🌍 jdm_iw.lng
+|           🌍 jdm_jp.lng
+|           🌍 jdm_kr.lng
+|           🌍 jdm_mn.lng
+|           🌍 jdm_my.lng
+|           🌍 jdm_nl.lng
+|           🌍 jdm_no.lng
+|           🌍 jdm_pl.lng
+|           🌍 jdm_pt.lng
+|           🌍 jdm_ptbr.lng
+|           🌍 jdm_ro.lng
+|           🌍 jdm_ru.lng
+|           🌍 jdm_sk.lng
+|           🌍 jdm_sr.lng
+|           🌍 jdm_sw.lng
+|           🌍 jdm_th.lng
+|           🌍 jdm_tr.lng
+|           🌍 jdm_vn.lng
+|           🌍 inst_al.lng
+|           🌍 inst_am.lng
+|           🌍 inst_ar.lng
+|           🌍 inst_az.lng
+|           🌍 inst_be.lng
+|           🌍 inst_bg.lng
+|           🌍 inst_bn.lng
+|           🌍 inst_chn.lng
+|           🌍 inst_cht.lng
+|           🌍 inst_cz.lng
+|           🌍 inst_de.lng
+|           🌍 inst_dk.lng
+|           🌍 inst_es.lng
+|           🌍 inst_et.lng
+|           🌍 inst_fa.lng
+|           🌍 inst_fi.lng
+|           🌍 inst_fr.lng
+|           🌍 inst_ge.lng
+|           🌍 inst_gr.lng
+|           🌍 inst_gu.lng
+|           🌍 inst_hi.lng
+|           🌍 inst_hu.lng
+|           🌍 inst_id.lng
+|           🌍 inst_it.lng
+|           🌍 inst_iw.lng
+|           🌍 inst_jp.lng
+|           🌍 inst_kr.lng
+|           🌍 inst_lao.lng
+|           🌍 inst_mm.lng
+|           🌍 inst_mn.lng
+|           🌍 inst_my.lng
+|           🌍 inst_nl.lng
+|           🌍 inst_pl.lng
+|           🌍 inst_pt.lng
+|           🌍 inst_ptbr.lng
+|           🌍 inst_ru.lng
+|           🌍 inst_sk.lng
+|           🌍 inst_sr.lng
+|           🌍 inst_src.lng
+|           🌍 inst_th.lng
+|           🌍 inst_tr.lng
+|           🌍 inst_ua.lng
+|           🌍 inst_ug.lng
+|           🌍 inst_uz.lng
+|           🌍 inst_vn.lng
+|           🌍 template.lng
+|           🌍 template_inst.lng
+|           💡 tips_ar.txt
+|           💡 tips_chn.txt
+|           💡 tips_cht.txt
+|           💡 tips_cz.txt
+|           💡 tips_de.txt
+|           💡 tips_es.txt
+|           💡 tips_fa.txt
+|           💡 tips_fr.txt
+|           💡 tips_gr.txt
+|           💡 tips_hu.txt
+|           💡 tips_id.txt
+|           💡 tips_it.txt
+|           💡 tips_iw.txt
+|           💡 tips_jp.txt
+|           💡 tips_kr.txt
+|           💡 tips_nl.txt
+|           💡 tips_pl.txt
+|           💡 tips_ptbr.txt
+|           💡 tips_ru.txt
+|           💡 tips_sk.txt
+|           💡 tips_th.txt
+|           💡 tips_tr.txt
+|           💡 tips_vn.txt
+|           💡 tips.txt             <- tips
+|
++---🧪 tests/
+|       🧪 engine_tests.rs          <- Range/split/resume test
+|       🧪 store_tests.rs           <- SQLite migration test
+|       🧪 license_tests.rs         <- serial/trial test
+|       🧪 protocol_tests.rs        <- msghost framing test
+|       🧪 local_server.rs          <- নিজের test server (Range সহ/ছাড়া)
+|
++---🧪 benches/
+|       🧪 segment_bench.rs         <- split গতির মাপ
+|
++---🧪 fuzz/
+|       🧪 fuzz_targets/            <- parser fuzz (URL/HLS/MPD)
+|
++---⚙️ .github/
+|   \---⚙️ workflows/
+|           ⚙️ ci.yml               <- test + clippy + fmt (JDM-এর জন্য)
+|           ⚙️ release.yml          <- x64/ARM64 build + Inno package
+|
++---📁 docs/ (study + spec + design — সব সংরক্ষিত)
+|       🌈 JDM-FULL-TREE-COLOR.txt  <- install-এর পর full colorful tree
+|       🌈 jdm-architecture-tree.txt <- এই file (project architecture)
+|       🌈 jdm-tree-color.txt       <- colorful tree
+|       📖 jdm-tree.md              <- tree MD
+|       📖 jdm-tree.txt             <- tree plain
+|       📖 clean-room-engine-spec.md <- engine spec
+|       📖 clean-room-study-plan.md  <- study plan
+|       📖 study-completeness-audit.md <- সৎ completeness হিসাব
+|       📖 ghidra-study-findings.md  <- Ghidra ফল
+|       📖 idm-tech-stack.md         <- IDM tech stack বিশ্লেষণ
+|       📖 jdm-installer-design.md   <- installer design
+|       📖 jdm-licensing-design.md   <- নিজের licensing design
+|       📖 mdm-agent-files-study.md  <- MDM AI file শিক্ষা
+|       📖 jdm-ui-ci-test-plan.md    <- visual regression CI plan
+|       📖 reverse-engineering-tools.md <- tools তালিকা
+|       📖 reverse-engineering-tools-full.md <- tools পূর্ণ তালিকা
+|       📖 windows-observation-guide.md <- Windows ProcMon guide
+|       📖 study-01-ghidra.md
+|       📖 study-02-radare2.md
+|       📖 study-03-pe-structure.md
+|       📖 study-04-dependencies.md
+|       📖 study-05-network.md
+|       📖 study-06-state-files.md
+|       📖 study-07-browser.md
+|       📖 study-08-driver.md
+|       📖 study-09-ui-flow.md
+|       📖 study-10-engine.md
+|       📖 study-11-all-tools-coverage.md
+|       📖 study-12-free-tools-run.md
+|       📖 study-13-linux-tools-run.md
+|       📖 study-14-linux-remaining.md
+|       📖 study-15-procmon-runtime.md
+|       📖 study-16-procmon-runtime-2.md
+|       📖 study-17-procmon-runtime-3.md
+|       📖 study-18-procmon-runtime-4.md
+|       📖 study-19-procmon-runtime-5.md
+|       📖 study-20-procmon-runtime-6.md
+|       📖 study-21-procmon-runtime-7.md
+|       📖 study-22-procmon-runtime-8.md
+|       📖 study-23-procmon-runtime-9.md
+|       📖 study-24-procmon-runtime-10.md
+|       📖 study-25-procmon-runtime-11.md
+|       📖 study-26-procmon-runtime-12.md
+|       📖 study-27-procmon-runtime-13.md
+|       📖 study-28-procmon-runtime-14.md
+|       📖 study-29-procmon-runtime-15.md
+|       📖 study-30-procmon-runtime-16.md
+|       📖 study-31-procmon-runtime-17.md
+|       📖 study-32-procmon-runtime-18.md
+|       📖 study-33-procmon-runtime-19.md
+|       📖 study-34-procmon-runtime-20.md
+|       📖 study-35-procmon-runtime-21.md
+|       📖 study-36-procmon-runtime-22.md
+|       📖 study-37-procmon-runtime-23.md
+|       📖 study-38-procmon-runtime-24.md
+|       📖 study-39-procmon-runtime-25.md
+|       📖 study-40-procmon-runtime-26.md
+|       📖 study-41-procmon-runtime-27.md
+|
+\---📁 study/                       <- study artifact (script, raw result)

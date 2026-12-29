@@ -1,0 +1,9 @@
+[package]
+name = "jdm-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+jdm-core = { path = "../jdm-core" }
+rusqlite = { version = "0.32", features = ["bundled"] }

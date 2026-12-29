@@ -1,0 +1,11 @@
+/target/
+dist/
+study/
+*.exe
+*.zip
+*.jdmstate
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
+extension/dist/

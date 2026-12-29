@@ -1,0 +1,22 @@
+# Aider configuration — Jubayer Download Manager (JDM)
+# Loads the JDM rulebook as read-only context so Aider sessions follow
+# the same rules as every other AI tool in this project.
+# Full rules live in AGENTS.md; this file only wires them in.
+
+read:
+  - AGENTS.md
+  - PRODUCT.md
+  - ROADMAP.md
+  - CONVENTIONS.md
+  - DESIGN.md
+  - REVIEW.md
+  - docs/clean-room-engine-spec.md
+  - docs/study-completeness-audit.md
+
+# Keep edits reviewable: one logical change at a time, and never let
+# the tool commit on its own — the owner reviews before anything lands.
+auto-commits: false
+dirty-commits: false
+
+# JDM is clean-room. If a request would copy IDM code/assets or touch
+# its serial/license system, stop and say so instead of proceeding.

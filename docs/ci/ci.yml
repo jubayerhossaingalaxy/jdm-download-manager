@@ -1,0 +1,52 @@
+name: JDM CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+# Owner rule: do not run CI repeatedly. Local check first, confirm the fix
+# locally, then CI once per milestone.
+jobs:
+  windows:
+    name: Windows test + build + screenshot
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt, llvm-tools-preview
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Clippy (deny warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Unit + integration tests (real Windows)
+        run: cargo test --workspace
+      - name: Coverage (core/engine/store, honest %)
+        shell: pwsh
+        run: |
+          cargo install cargo-llvm-cov --locked
+          cargo llvm-cov -p jdm-core -p jdm-engine -p jdm-store --summary-only
+      - name: Release build
+        run: cargo build --release -p jdm-app
+      - name: Visual regression screenshot (JDM only)
+        shell: pwsh
+        run: |
+          pip install Pillow
+          powershell -ExecutionPolicy Bypass -File tests/visual/capture.ps1 -Exe target\release\JDM.exe -Out jdm-main.png
+          python tests/visual/compare.py jdm-main.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jdm-windows
+          path: |
+            target/release/JDM.exe
+            jdm-main.png
+  linux:
+    name: Linux core/engine/store tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test -p jdm-core -p jdm-engine -p jdm-store

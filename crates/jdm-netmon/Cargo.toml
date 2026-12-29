@@ -1,0 +1,9 @@
+[package]
+name = "jdm-netmon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "JDM network monitor: WinDivert FFI skeleton with honest fallback, packet/HTTP/TLS-SNI parsing"
+
+
+[dependencies]

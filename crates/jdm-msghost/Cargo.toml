@@ -1,0 +1,13 @@
+[package]
+name = "jdm-msghost"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "JDM browser native-messaging host (Chrome/Edge/Firefox): length-prefixed JSON over stdio"
+
+
+[[bin]]
+name = "jdm-msghost"
+path = "src/main.rs"
+
+[dependencies]

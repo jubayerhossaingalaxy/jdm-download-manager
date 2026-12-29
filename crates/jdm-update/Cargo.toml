@@ -1,0 +1,11 @@
+[package]
+name = "jdm-update"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "JDM auto-update: version comparison, update manifest validation, installer hash verification"
+
+
+[dependencies]
+# SHA-256 only (crypto module); no licensing logic is pulled into updates.
+jdm-license = { path = "../jdm-license" }

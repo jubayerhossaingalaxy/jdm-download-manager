@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Jubayer Download Manager</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <img src="icons/icon256.png" alt="" width="32" height="32">
+    <div>
+      <h1>Jubayer Download Manager</h1>
+      <p id="status" class="status">Checking connection…</p>
+    </div>
+  </header>
+
+  <label class="row">
+    <input type="checkbox" id="capture">
+    <span>Capture browser downloads</span>
+  </label>
+  <label class="row">
+    <input type="checkbox" id="videoPanel">
+    <span>Show “Download with JDM” on videos</span>
+  </label>
+
+  <form id="addForm">
+    <label for="url">Add a download URL</label>
+    <div class="addRow">
+      <input type="url" id="url" placeholder="https://example.com/file.zip" required>
+      <button type="submit">Add</button>
+    </div>
+    <p id="message" class="message" role="status"></p>
+  </form>
+
+  <p class="hint">
+    If the app is not reachable, browser downloads are left untouched.
+    Cookies are never sent to JDM.
+  </p>
+
+  <script src="shared/protocol.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

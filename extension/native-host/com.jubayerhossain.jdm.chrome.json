@@ -1,0 +1,9 @@
+{
+  "allowed_origins": [
+    "chrome-extension://__JDM_EXTENSION_ID__/"
+  ],
+  "description": "Jubayer Download Manager native messaging host",
+  "name": "com.jubayerhossain.jdm",
+  "path": "C:\\Program Files\\Jubayer Download Manager\\jdm-msghost.exe",
+  "type": "stdio"
+}

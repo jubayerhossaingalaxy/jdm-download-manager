@@ -1,0 +1,33 @@
+# Cursor rules — Jubayer Download Manager (JDM)
+# The full rulebook is AGENTS.md in this folder. Read it before editing.
+# This file is only a pointer plus the shortest possible reminder list,
+# so Cursor sessions follow the same rules as every other AI tool here.
+
+Read first, in this order:
+1. AGENTS.md — clean-room boundary, honesty rules, owner communication.
+2. docs/clean-room-engine-spec.md and docs/study-completeness-audit.md.
+3. CONVENTIONS.md (Rust), DESIGN.md (UI), REVIEW.md (delivery checklist).
+
+Hard rules:
+- Clean-room only. Write our own code, icon, and words. Never copy IDM
+  code, decompiled output, strings, icons, bitmaps, language files, or
+  help text. Never reverse IDM's serial/license algorithm; no keygen,
+  patcher, or license-bypass work of any kind.
+- Do not run IDM binaries in this VM or in CI.
+- Rust + Win32/Direct2D/DirectWrite custom UI. No Slint, no egui, no
+  webview, no yt-dlp, no ffmpeg, no torrent. Low dependency, small size.
+- Correct control type per option; controls must actually work. No
+  overlap, clipping, misalignment, tofu boxes, or duplicate info. No
+  terminal window beside the GUI.
+- Production-ready means tests pass, clippy -D warnings clean (Linux and
+  Windows targets), Windows cross-compile succeeds, screenshot proof for
+  visible changes.
+- Report Verified and Not verified separately. Never claim real-Windows
+  behaviour without runtime evidence; the owner's install is the first
+  real Windows test.
+- Owner replies in Bangla (Bengali script), human-like, step by step.
+  Lists as Tool | কাজ | Free tables; folder structures as the full
+  colorful tree from docs/JDM-FULL-TREE-COLOR.txt, never condensed.
+- Deliver a Windows installer .exe for testing; always state the version.
+- Never print secrets, license keys, tokens, or personal values from
+  runtime logs.

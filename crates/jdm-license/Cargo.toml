@@ -1,0 +1,15 @@
+[package]
+name = "jdm-license"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "JDM own licensing: HMAC-SHA256 serial verification and signed trial state"
+
+
+[features]
+# Serial *issuance* is never part of the shipped app. It is behind this
+# off-by-default feature so the release binary contains verification only.
+# The production secret itself is never in this repo (see README.md).
+issuer = []
+
+[dependencies]
