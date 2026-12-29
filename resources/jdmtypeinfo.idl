@@ -1,0 +1,40 @@
+// JDM COM type library (own clean-room interface).
+[
+  uuid(8F3A2C41-6B7D-4E91-9A20-4A444D000002),
+  version(1.0),
+  helpstring("Jubayer Download Manager Type Library")
+]
+library JDMTypeInfo
+{
+typedef long HRESULT;
+typedef unsigned long ULONG;
+typedef long LONG;
+typedef wchar_t* BSTR;
+typedef struct { unsigned long Data1; unsigned short Data2; unsigned short Data3; unsigned char Data4[8]; } GUID;
+  [uuid(00000000-0000-0000-C000-000000000046)]
+  interface IUnknown
+  {
+    HRESULT QueryInterface([in] GUID* riid, [out] void** ppvObject);
+    ULONG AddRef();
+    ULONG Release();
+  };
+  [
+    uuid(8F3A2C41-6B7D-4E91-9A20-4A444D000003),
+    helpstring("JDM download control interface")
+  ]
+  interface IJdmDownloadManager : IUnknown
+  {
+    [id(1), helpstring("Queue a download URL")] HRESULT AddDownload([in] BSTR url, [out, retval] LONG* downloadId);
+    [id(2), helpstring("Pause a download")] HRESULT PauseDownload([in] LONG downloadId);
+    [id(3), helpstring("Resume a download")] HRESULT ResumeDownload([in] LONG downloadId);
+    [id(4), helpstring("Component version")] HRESULT Version([out, retval] BSTR* version);
+  };
+  [
+    uuid(8F3A2C41-6B7D-4E91-9A20-4A444D000004),
+    helpstring("JDM download manager class")
+  ]
+  coclass JdmDownloadManager
+  {
+    [default] interface IJdmDownloadManager;
+  };
+};

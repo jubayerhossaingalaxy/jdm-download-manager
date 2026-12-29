@@ -1,0 +1,17 @@
+[package]
+name = "jdm-components"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "JDM install-layout component DLLs and helper executables (own clean-room code)"
+
+[lib]
+name = "jdm_components"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "jdm-helper"
+path = "src/main.rs"
+
+[dependencies]
+jdm-core = { path = "../jdm-core" }

@@ -1,8 +1,8 @@
-; JDM Inno Setup script -- Phase 5, v0.6.1
+; JDM Inno Setup script -- v0.6.6 install-layout
 ; Compile on Windows with Inno Setup 6 (free):
 ;   installer\build.ps1            (recommended: builds + stages + hashes)
 ;   ISCC.exe installer\jdm.iss     (manual; needs dist\JDM.exe staged first)
-; Version can be overridden by build.ps1:  ISCC /DMyAppVersion=0.6.1 jdm.iss
+; Version can be overridden by build.ps1:  ISCC /DMyAppVersion=0.6.6 jdm.iss
 ; Unsigned build: Windows SmartScreen will warn (More info -> Run anyway).
 ; Clean-room: own name/icon/words; no IDM installer assets are used.
 ; WinDivert driver files are vendor-staged under installer\vendor\windivert\
@@ -13,11 +13,11 @@
 
 #define MyAppName "Jubayer Download Manager"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.6.1"
+  #define MyAppVersion "0.6.6"
 #endif
 #define MyAppPublisher "Jubayer Hossain"
 #define MyAppExeName "JDM.exe"
-#define MyMsgHostExeName "jdm-msghost.exe"
+#define MyMsgHostExeName "JDMMsgHost.exe"
 #define MyNativeHostName "com.jubayerhossain.jdm"
 
 ; Optional payloads are included only when staged in dist\ / extension\dist\
@@ -25,9 +25,9 @@
 ; extension/msghost build exists. build.ps1 stages all of them for release.
 #define DistDir AddBackslash(SourcePath) + "..\dist\"
 #define ExtDistDir AddBackslash(SourcePath) + "..\extension\dist\"
-#define HasMsgHost FileExists(DistDir + "JDMMsgHost.exe")
-#define HasChromeExt FileExists(ExtDistDir + "chrome-edge\manifest.json")
-#define HasFirefoxExt FileExists(ExtDistDir + "firefox\manifest.json")
+#define HasMsgHost FileExists(DistDir + "install-layout\JDM\JDMMsgHost.exe")
+#define HasChromeExt FileExists(DistDir + "install-layout\JDM\JDMChromeExt.crx")
+#define HasFirefoxExt FileExists(DistDir + "install-layout\JDM\jdmfirefox.xpi")
 #define HasBrowser (HasMsgHost || HasChromeExt || HasFirefoxExt)
 
 ; WinDivert vendor sets (installer\vendor\windivert\<arch>\). A set counts
@@ -51,8 +51,8 @@
   #define WinDivertLicenseFile "WinDivert-license.txt"
 #endif
 
-#if !FileExists(DistDir + "JDM.exe")
-  #error dist\JDM.exe not found -- run installer\build.ps1 (or stage the exe) before compiling jdm.iss
+#if !FileExists(DistDir + "install-layout\JDM\JDM.exe")
+  #error staged layout not found -- run scripts/package-install-layout.py before compiling jdm.iss
 #endif
 #if !HasMsgHost
   #pragma warning "dist\JDMMsgHost.exe not staged: installer will have no native-messaging host"
@@ -147,59 +147,11 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 Name: "startup"; Description: "Start JDM with Windows"; GroupDescription: "Startup:"; Flags: unchecked
 
 [Files]
-; --- main program (always) ---
-Source: "..\dist\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion; Components: main
+; --- full install layout (docs/JDM-FULL-TREE-COLOR.txt), staged by
+; scripts/package-install-layout.py into dist\install-layout\JDM\ ---
+; Uninstall.exe is created by Inno Setup itself at install time.
+Source: "..\dist\install-layout\JDM\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: main
 Source: "..\resources\jdm.ico"; DestDir: "{app}"; Flags: ignoreversion; Components: main
-Source: "..\resources\jdm-256.png"; DestDir: "{app}"; Flags: ignoreversion; Components: main
-Source: "..\README.md"; DestDir: "{app}"; DestName: "README.md"; Flags: ignoreversion; Components: main
-; --- own resources: language files, offline HTML help, toolbar icons ---
-Source: "..\resources\Languages\*.lng"; DestDir: "{app}\Languages"; Flags: ignoreversion; Components: main
-Source: "..\resources\help\*.html"; DestDir: "{app}\help"; Flags: ignoreversion; Components: main
-Source: "..\resources\Toolbar\*.bmp"; DestDir: "{app}\Toolbar"; Flags: ignoreversion; Components: main
-Source: "..\resources\Toolbar\*.svg"; DestDir: "{app}\Toolbar"; Flags: ignoreversion; Components: main
-Source: "..\resources\Toolbar\README.md"; DestDir: "{app}\Toolbar"; Flags: ignoreversion; Components: main
-#if HasMsgHost
-; --- native messaging host (only when dist\JDMMsgHost.exe was staged) ---
-Source: "..\dist\JDMMsgHost.exe"; DestDir: "{app}"; DestName: "{#MyMsgHostExeName}"; Flags: ignoreversion; Components: browser\msghost
-Source: "..\extension\native-host\com.jubayerhossain.jdm.chrome.json"; DestDir: "{app}\native-host"; Flags: ignoreversion; Components: browser\msghost
-Source: "..\extension\native-host\com.jubayerhossain.jdm.firefox.json"; DestDir: "{app}\native-host"; Flags: ignoreversion; Components: browser\msghost
-#endif
-#if HasChromeExt
-; --- extension files (only when extension\dist was built) ---
-Source: "..\extension\dist\chrome-edge\*"; DestDir: "{app}\extension\chrome-edge"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: browser\extension
-#endif
-#if HasFirefoxExt
-Source: "..\extension\dist\firefox\*"; DestDir: "{app}\extension\firefox"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: browser\extension
-#endif
-#if HasWinDivertX64
-; --- WinDivert x64 (only on x64 Windows; DLL + signed .sys beside JDM.exe,
-; exactly where jdm-netmon's LoadLibraryW and the driver service look) ---
-Source: "vendor\windivert\x64\WinDivert.dll"; DestDir: "{app}"; Flags: ignoreversion; Components: driver; Check: IsX64Windows
-Source: "vendor\windivert\x64\WinDivert64.sys"; DestDir: "{app}"; Flags: ignoreversion; Components: driver; Check: IsX64Windows
-#if HasWinDivertX64Cat
-Source: "vendor\windivert\x64\WinDivert64.cat"; DestDir: "{app}"; Flags: ignoreversion; Components: driver; Check: IsX64Windows
-#endif
-#if HasWinDivertX64Inf
-Source: "vendor\windivert\x64\windivert64.inf"; DestDir: "{app}"; Flags: ignoreversion; Components: driver; Check: IsX64Windows
-#endif
-#endif
-#if HasWinDivertArm64
-; --- WinDivert ARM64 (only on ARM64 Windows; needs the native ARM64 JDM
-; build to be loadable -- an emulated x64 JDM.exe cannot load this DLL,
-; and no x64 .sys can load in an ARM64 kernel. Honest fallback applies.) ---
-Source: "vendor\windivert\arm64\WinDivert.dll"; DestDir: "{app}"; Flags: ignoreversion; Components: driver; Check: IsArm64Windows
-Source: "vendor\windivert\arm64\WinDivertARM64.sys"; DestDir: "{app}"; Flags: ignoreversion; Components: driver; Check: IsArm64Windows
-#if HasWinDivertArm64Cat
-Source: "vendor\windivert\arm64\WinDivertARM64.cat"; DestDir: "{app}"; Flags: ignoreversion; Components: driver; Check: IsArm64Windows
-#endif
-#if HasWinDivertArm64Inf
-Source: "vendor\windivert\arm64\windivertarm64.inf"; DestDir: "{app}"; Flags: ignoreversion; Components: driver; Check: IsArm64Windows
-#endif
-#endif
-#if HasWinDivert && Defined(WinDivertLicenseFile)
-; Upstream license, verbatim, beside the driver (LGPLv3 option).
-Source: "vendor\windivert\{#WinDivertLicenseFile}"; DestDir: "{app}"; DestName: "WinDivert-license.txt"; Flags: ignoreversion; Components: driver
-#endif
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\jdm.ico"; Components: main
@@ -217,9 +169,9 @@ Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 ; Native messaging host registration (Chrome / Edge share the Chrome JSON,
 ; Firefox uses its own). The JSON "path" is rewritten to the real {app}
 ; in [Code] after install, so a custom install folder still works.
-Root: HKLM; Subkey: "Software\Google\Chrome\NativeMessagingHosts\{#MyNativeHostName}"; ValueType: string; ValueName: ""; ValueData: "{app}\native-host\com.jubayerhossain.jdm.chrome.json"; Flags: uninsdeletekey; Components: browser\msghost
-Root: HKLM; Subkey: "Software\Microsoft\Edge\NativeMessagingHosts\{#MyNativeHostName}"; ValueType: string; ValueName: ""; ValueData: "{app}\native-host\com.jubayerhossain.jdm.chrome.json"; Flags: uninsdeletekey; Components: browser\msghost
-Root: HKLM; Subkey: "Software\Mozilla\NativeMessagingHosts\{#MyNativeHostName}"; ValueType: string; ValueName: ""; ValueData: "{app}\native-host\com.jubayerhossain.jdm.firefox.json"; Flags: uninsdeletekey; Components: browser\msghost
+Root: HKLM; Subkey: "Software\Google\Chrome\NativeMessagingHosts\{#MyNativeHostName}"; ValueType: string; ValueName: ""; ValueData: "{app}\JDMMsgHost.json"; Flags: uninsdeletekey; Components: browser\msghost
+Root: HKLM; Subkey: "Software\Microsoft\Edge\NativeMessagingHosts\{#MyNativeHostName}"; ValueType: string; ValueName: ""; ValueData: "{app}\JDMMsgHost.json"; Flags: uninsdeletekey; Components: browser\msghost
+Root: HKLM; Subkey: "Software\Mozilla\NativeMessagingHosts\{#MyNativeHostName}"; ValueType: string; ValueName: ""; ValueData: "{app}\JDMMsgHostMoz.json"; Flags: uninsdeletekey; Components: browser\msghost
 #endif
 
 [Run]
@@ -228,7 +180,7 @@ Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: no
 ; Honest browser step: Chrome/Edge policy does not allow silently forcing
 ; an extension, so offer to open the staged extension folder and let the
 ; user add it in one click (load unpacked / about:debugging for Firefox).
-Filename: "{win}\explorer.exe"; Parameters: """{app}\extension"""; Description: "Open the browser extension folder (add it in Chrome/Edge/Firefox)"; Flags: nowait postinstall skipifsilent unchecked; Components: browser\extension
+Filename: "{win}\explorer.exe"; Parameters: """{app}"""; Description: "Open the browser extension folder (add it in Chrome/Edge/Firefox)"; Flags: nowait postinstall skipifsilent unchecked; Components: browser\extension
 #endif
 
 [UninstallDelete]
@@ -236,10 +188,7 @@ Filename: "{win}\explorer.exe"; Parameters: """{app}\extension"""; Description: 
 ; uninsdelete flags above; shortcuts via [Icons]). Downloaded files are
 ; never touched. Settings/history survive unless the user says otherwise
 ; in the uninstall prompt below.
-Type: filesandordirs; Name: "{app}\extension"
-Type: filesandordirs; Name: "{app}\native-host"
 Type: filesandordirs; Name: "{app}\Languages"
-Type: filesandordirs; Name: "{app}\help"
 Type: filesandordirs; Name: "{app}\Toolbar"
 
 [Code]
@@ -343,7 +292,7 @@ begin
 end;
 
 // Rewrite the native-host JSON "path" from the placeholder default
-// (C:\Program Files\Jubayer Download Manager\jdm-msghost.exe, as shipped in
+// (C:\Program Files\Jubayer Download Manager\JDMMsgHost.exe, as shipped in
 // extension\native-host\*.json) to the actual install folder, JSON-escaped.
 procedure RewriteNativeHostJson(const FileName: String);
 var
@@ -359,7 +308,7 @@ begin
   RealPath := ExpandConstant('{app}\{#MyMsgHostExeName}');
   StringChangeEx(RealPath, '\', '\\', True);
   if StringChangeEx(Content,
-       'C:\\Program Files\\Jubayer Download Manager\\jdm-msghost.exe',
+       'C:\\Program Files\\Jubayer Download Manager\\JDMMsgHost.exe',
        RealPath, True) = 0 then
     Log('JDM: native-host placeholder path not found in ' + FileName);
   if not SaveStringToFile(FileName, Content, False) then
@@ -371,9 +320,9 @@ begin
   if CurStep = ssPostInstall then
   begin
     RewriteNativeHostJson(ExpandConstant(
-      '{app}\native-host\com.jubayerhossain.jdm.chrome.json'));
+      '{app}\JDMMsgHost.json'));
     RewriteNativeHostJson(ExpandConstant(
-      '{app}\native-host\com.jubayerhossain.jdm.firefox.json'));
+      '{app}\JDMMsgHostMoz.json'));
     // Files are in place; register/validate the driver service. Failure
     // inside is honest and non-fatal by design (see procedure above).
     InstallWinDivertDriver;
