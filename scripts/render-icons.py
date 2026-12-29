@@ -4,8 +4,8 @@ embedded by the Win32 UI, plus a contact-sheet preview PNG.
 
 Toolbar icons are the owner-supplied set in
 resources/icons/owner/{dark,light}/ (11 designs, identical geometry,
-per-icon colours); dark theme variants render the dark set and light
-variants the light set to rendered/toolbar-<name>-38-t<theme>.bgra.
+per-icon colours); Dark Classic renders the dark set and Light
+Classic the light set to rendered/toolbar-<name>-38-t<theme>.bgra.
 Tree icons carry their own small outline colours. Requires cairosvg
 + Pillow:
     python3 scripts/render-icons.py
@@ -19,11 +19,11 @@ from PIL import Image, ImageDraw
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ICONS = ROOT / "resources" / "icons"
 RENDERED = ICONS / "rendered"
-# Theme accents, must match Palette accents in
-# crates/jdm-ui/src/settings.rs (demo variant order).
-THEME_ACCENTS = ["#4DA3FF", "#2FA85C", "#B07FE8", "#E8762D", "#1B9AAA"]
-THEME_NAMES = ["Dark Blue", "Light Green", "Dark Purple", "Light Orange", "Dark Teal"]
-THEME_DARK = [True, False, True, False, True]
+# Theme accents, must match DARK/LIGHT Palette accents in
+# crates/jdm-ui/src/settings.rs.
+THEME_ACCENTS = ["#2FA85C", "#2E7FC2"]
+THEME_NAMES = ["Dark Classic", "Light Classic"]
+THEME_DARK = [True, False]
 # Owner set file stem -> embedded bitmap stem (win.rs order).
 TOOLBAR = [
     ("add-url", "toolbar-add-url"),
