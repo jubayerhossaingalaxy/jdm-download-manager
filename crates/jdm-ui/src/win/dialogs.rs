@@ -861,6 +861,7 @@ unsafe fn read_options() -> UiSettings {
             "English".into()
         },
         check_updates: get_check(opt_ctrl(F_UPDATES)),
+        show_tips: old.show_tips,
         // Phase 4 fields are edited by their own catalog dialogs;
         // Options must not reset them.
         sound_on_complete: old.sound_on_complete,

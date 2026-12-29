@@ -869,6 +869,25 @@ pub fn shutdown_countdown(seconds: u32) -> GenericDialogSpec {
     .with_default(1)
 }
 
+pub const TIPS: [&str; 7] = [
+    "Ctrl+N adds a download. Double-click a row to see its progress.",
+    "Options > Downloads sets connections (max 32) and the speed limit.",
+    "Scheduler starts and stops the queue at the times you set.",
+    "Site Grabber collects every link from a page in one go.",
+    "Category Properties sets a save folder for each file type.",
+    "Right-click a download to move it to another queue or category.",
+    "The browser extension can send downloads and videos to JDM.",
+];
+
+/// Tip of the Day dialog (own words, rotates by day index).
+pub fn tip_of_day(day: usize) -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Tip of the Day",
+        TIPS[day % TIPS.len()],
+        &["Next Tip", "Close"],
+    )
+}
+
 /// #105 — tips text (our own words).
 pub fn tips() -> GenericDialogSpec {
     GenericDialogSpec::new(
@@ -1344,6 +1363,8 @@ mod tests {
         assert!(auth_prompt("127.0.0.1", true).title.contains("Proxy"));
         assert_eq!(shutdown_countdown(30).default_button, 1);
         assert!(tips().message.contains("Grabber"));
+        assert_eq!(tip_of_day(0).title, "Tip of the Day");
+        assert_ne!(tip_of_day(0).message, tip_of_day(1).message);
     }
 
     #[test]

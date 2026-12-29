@@ -20,7 +20,7 @@ pub struct Palette {
 
 pub const LIGHT: Palette = Palette {
     bg: 0xF0F0F0,
-    surface: 0xFFFFFF,
+    surface: 0xECEDEC, // light toolbar strip, owner reference
     edit_bg: 0xFFFFFF,
     text: 0x1A1A1A,
     muted: 0x5A5A5A,
@@ -30,8 +30,8 @@ pub const LIGHT: Palette = Palette {
 
 pub const DARK: Palette = Palette {
     bg: 0x202020,
-    surface: 0x2B2B2B,
-    edit_bg: 0x333333,
+    surface: 0x393939,
+    edit_bg: 0x2B2B2B,
     text: 0xF2F2F2,
     muted: 0xB0B0B0,
     accent: 0x2FA85C,
@@ -97,6 +97,7 @@ pub struct UiSettings {
     pub dark_mode: bool,
     pub language: String,
     pub check_updates: bool,
+    pub show_tips: bool,
     // Phase 4 (#71 sounds, #75 hotkeys, #77 video, #89 timed limit).
     // Edited via their catalog dialogs, not the Options tabs yet;
     // read_options preserves them.
@@ -139,9 +140,10 @@ impl Default for UiSettings {
             capture_firefox: true,
             toast_on_complete: true,
             toast_on_error: true,
-            dark_mode: false,
+            dark_mode: true, // dark default, matches owner reference
             language: "English".into(),
             check_updates: true,
+            show_tips: true,
             sound_on_complete: true,
             sound_on_error: true,
             hotkey_add: "N".into(),
@@ -214,6 +216,7 @@ impl UiSettings {
             ("ui.dark_mode", b(self.dark_mode)),
             ("ui.language", self.language.clone()),
             ("ui.check_updates", b(self.check_updates)),
+            ("ui.show_tips", b(self.show_tips)),
             ("ui.sound_on_complete", b(self.sound_on_complete)),
             ("ui.sound_on_error", b(self.sound_on_error)),
             ("ui.hotkey_add", self.hotkey_add.clone()),
@@ -264,6 +267,7 @@ impl UiSettings {
             dark_mode: b("ui.dark_mode", d.dark_mode),
             language: s("ui.language", &d.language),
             check_updates: b("ui.check_updates", d.check_updates),
+            show_tips: b("ui.show_tips", d.show_tips),
             sound_on_complete: b("ui.sound_on_complete", d.sound_on_complete),
             sound_on_error: b("ui.sound_on_error", d.sound_on_error),
             hotkey_add: s("ui.hotkey_add", &d.hotkey_add),
@@ -486,7 +490,7 @@ mod tests {
         });
         assert_eq!(s.connections, MAX_CONNECTIONS);
         assert_eq!(s.proxy_port, 65535);
-        assert!(!s.dark_mode); // junk falls back to default
+        assert!(s.dark_mode); // junk falls back to dark default
         assert_eq!(s.retry_count, UiSettings::default().retry_count);
     }
 

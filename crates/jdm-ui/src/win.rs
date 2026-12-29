@@ -22,8 +22,10 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
-    CreateSolidBrush, DeleteObject, GetStockObject, InvalidateRect, SetBkColor, SetTextColor,
-    UpdateWindow, COLOR_BTNFACE, DEFAULT_GUI_FONT, HBRUSH,
+    CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, Ellipse, FillRect, GetStockObject,
+    InvalidateRect, LineTo, MoveToEx, Rectangle, SelectObject, SetBkColor, SetBkMode, SetTextColor,
+    UpdateWindow, COLOR_BTNFACE, DEFAULT_GUI_FONT, DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE,
+    HBRUSH, PS_SOLID, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetLocalTime;
@@ -96,6 +98,7 @@ pub(crate) const ID_VIDEO_PANEL: usize = 142;
 pub(crate) const ID_SAVE_PATH: usize = 143;
 pub(crate) const ID_TIMED_LIMIT: usize = 144;
 pub(crate) const ID_COLUMN_CHOOSER: usize = 145;
+pub(crate) const ID_TELL_FRIEND: usize = 149;
 pub(crate) const ID_SEARCH: usize = 146;
 pub(crate) const ID_STATUS_FILTER: usize = 147;
 pub(crate) const ID_SORT_OPTIONS: usize = 148;
@@ -110,25 +113,14 @@ const TRAY_ICON_ID: u32 = 1;
 const WM_TRAYICON: u32 = WM_APP + 1;
 
 const COLUMNS: [(&str, i32); 8] = [
-    ("File Name", 300),
-    ("Q", 30),
-    ("Size", 100),
-    ("Status", 130),
-    ("Time Left", 80),
-    ("Transfer Rate", 110),
-    ("Last Try", 90),
-    ("Description", 160),
-];
-const CATEGORIES: [&str; 9] = [
-    "All Downloads",
-    "General",
-    "Compressed",
-    "Documents",
-    "Music",
-    "Programs",
-    "Video",
-    "Unfinished",
-    "Finished",
+    ("File Name", 170),
+    ("Q", 24),
+    ("Size", 78),
+    ("Status", 82),
+    ("Time left", 82),
+    ("Transfer rate", 96),
+    ("Last Try", 72),
+    ("Description", 200),
 ];
 
 #[derive(Clone, Default)]
@@ -222,6 +214,8 @@ static CATEGORY_HWND_RAW: AtomicUsize = AtomicUsize::new(0);
 static BG_BRUSH_RAW: AtomicUsize = AtomicUsize::new(0);
 static EDIT_BRUSH_RAW: AtomicUsize = AtomicUsize::new(0);
 static TRAY_ADDED: AtomicBool = AtomicBool::new(false);
+static TOOLBAR_HWNDS: [AtomicUsize; 11] = [const { AtomicUsize::new(0) }; 11];
+static TREE_FILTERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 pub(crate) fn state() -> Arc<AppState> {
     STATE.get().expect("state initialized").clone()
@@ -715,6 +709,17 @@ pub(crate) unsafe fn apply_theme() {
         },
         PCWSTR::null(),
     );
+    send_msg(CATEGORY_HWND(), 0x111D, None, Some(LPARAM(bg)));
+    send_msg(CATEGORY_HWND(), 0x111E, None, Some(LPARAM(text)));
+    let _ = SetWindowTheme(
+        CATEGORY_HWND(),
+        if dark {
+            w!("DarkMode_Explorer")
+        } else {
+            w!("Explorer")
+        },
+        PCWSTR::null(),
+    );
     send_msg(
         STATUS_HWND(),
         SB_SETBKCOLOR,
@@ -882,6 +887,13 @@ unsafe fn build_menu() -> HMENU {
     let _ = AppendMenuW(tasks, MF_STRING, ID_EXIT, w!("Exit"));
     let _ = AppendMenuW(menu, MF_POPUP, tasks.0 as usize, w!("Tasks"));
 
+    let file = CreatePopupMenu().unwrap_or_default();
+    let _ = AppendMenuW(file, MF_STRING, ID_IMPORT_LIST, w!("Import URL list..."));
+    let _ = AppendMenuW(file, MF_STRING, ID_EXPORT_IMPORT, w!("Export / Import..."));
+    let _ = AppendMenuW(file, MF_SEPARATOR, 0, PCWSTR::null());
+    let _ = AppendMenuW(file, MF_STRING, ID_EXIT, w!("Exit"));
+    let _ = AppendMenuW(menu, MF_POPUP, file.0 as usize, w!("File"));
+
     let downloads = CreatePopupMenu().unwrap_or_default();
     let _ = AppendMenuW(downloads, MF_STRING, ID_SCHEDULER, w!("Scheduler"));
     let _ = AppendMenuW(downloads, MF_STRING, ID_GRABBER, w!("Site Grabber"));
@@ -945,45 +957,193 @@ unsafe fn build_menu() -> HMENU {
     let _ = AppendMenuW(menu, MF_POPUP, view.0 as usize, w!("View"));
 
     let help = CreatePopupMenu().unwrap_or_default();
-    let _ = AppendMenuW(help, MF_STRING, ID_REGISTRATION, w!("Registration"));
     let _ = AppendMenuW(help, MF_STRING, ID_TIPS, w!("Tips"));
     let _ = AppendMenuW(help, MF_STRING, ID_ABOUT, w!("About JDM"));
     let _ = AppendMenuW(menu, MF_POPUP, help.0 as usize, w!("Help"));
+    let _ = AppendMenuW(menu, MF_STRING, ID_REGISTRATION, w!("Registration"));
     menu
 }
 
-const TOOLBAR: [(&str, usize); 8] = [
+const TOOLBAR: [(&str, usize); 11] = [
     ("Add URL", ID_ADD),
     ("Resume", ID_RESUME),
     ("Stop", ID_STOP),
     ("Stop All", ID_STOP_ALL),
     ("Delete", ID_DELETE),
-    ("Scheduler", ID_SCHEDULER),
-    ("Grabber", ID_GRABBER),
+    ("Delete Completed", ID_CLEAR_COMPLETED),
     ("Options", ID_OPTIONS),
+    ("Scheduler", ID_SCHEDULER),
+    ("Start Queue", ID_RESUME_ALL),
+    ("Stop Queue", ID_STOP_ALL),
+    ("Tell a Friend", ID_TELL_FRIEND),
 ];
+
+/// Owner-drawn toolbar button: own simple line icon + label below,
+/// dark strip like the owner reference (no IDM assets).
+unsafe fn draw_toolbar_button(lparam: LPARAM) -> LRESULT {
+    // DRAWITEMSTRUCT x64: CtlType4 CtlID4 itemID4 itemAction4 itemState4
+    // pad4 hwndItem8 hDC8 rcItem16 itemData8
+    let base = lparam.0 as *const u8;
+    let ctl_id = *(base.add(4) as *const u32) as usize;
+    let state_bits = *(base.add(16) as *const u32);
+    let hdc = windows::Win32::Graphics::Gdi::HDC(*(base.add(32) as *const isize) as *mut _);
+    let rc = *(base.add(40) as *const RECT);
+    let pal = palette();
+    let bg = CreateSolidBrush(COLORREF(Palette::colorref(pal.surface)));
+    let _ = FillRect(hdc, &rc, bg);
+    let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(bg.0));
+    let pressed = state_bits & 0x0001 != 0; // ODS_SELECTED
+    let cx = (rc.left + rc.right) / 2;
+    let cy = rc.top + 24;
+    let accent = match ctl_id {
+        ID_ADD | ID_RESUME | ID_RESUME_ALL => 0x2FA85C,
+        ID_STOP | ID_STOP_ALL | ID_DELETE | ID_CLEAR_COMPLETED => 0xC0504D,
+        ID_OPTIONS | ID_SCHEDULER => 0x7B7BC0,
+        _ => 0x4A90C2,
+    };
+    let pen = CreatePen(PS_SOLID, 3, COLORREF(Palette::colorref(accent)));
+    let old_pen = SelectObject(hdc, windows::Win32::Graphics::Gdi::HGDIOBJ(pen.0));
+    let hollow = GetStockObject(windows::Win32::Graphics::Gdi::NULL_BRUSH);
+    let old_brush = SelectObject(hdc, hollow);
+    let o = if pressed { 1 } else { 0 };
+    match ctl_id {
+        ID_ADD => {
+            let _ = MoveToEx(hdc, cx + o, cy - 13 + o, None);
+            let _ = LineTo(hdc, cx + o, cy + 13 + o);
+            let _ = MoveToEx(hdc, cx - 13 + o, cy + o, None);
+            let _ = LineTo(hdc, cx + 13 + o, cy + o);
+        }
+        ID_RESUME | ID_RESUME_ALL => {
+            let _ = Ellipse(hdc, cx - 14 + o, cy - 14 + o, cx + 14 + o, cy + 14 + o);
+            let _ = MoveToEx(hdc, cx - 4 + o, cy - 7 + o, None);
+            let _ = LineTo(hdc, cx + 7 + o, cy + o);
+            let _ = LineTo(hdc, cx - 4 + o, cy + 7 + o);
+        }
+        ID_STOP => {
+            let _ = Ellipse(hdc, cx - 14 + o, cy - 14 + o, cx + 14 + o, cy + 14 + o);
+            let _ = Rectangle(hdc, cx - 6 + o, cy - 6 + o, cx + 6 + o, cy + 6 + o);
+        }
+        ID_STOP_ALL => {
+            // hand-ish: palm rectangle + fingers
+            let _ = Rectangle(hdc, cx - 10 + o, cy - 2 + o, cx + 10 + o, cy + 14 + o);
+            for dx in [-9, -3, 3, 9] {
+                let _ = MoveToEx(hdc, cx + dx + o, cy - 2 + o, None);
+                let _ = LineTo(hdc, cx + dx + o, cy - 13 + o);
+            }
+        }
+        ID_DELETE | ID_CLEAR_COMPLETED => {
+            let _ = Rectangle(hdc, cx - 10 + o, cy - 8 + o, cx + 10 + o, cy + 14 + o);
+            let _ = MoveToEx(hdc, cx - 13 + o, cy - 8 + o, None);
+            let _ = LineTo(hdc, cx + 13 + o, cy - 8 + o);
+            let _ = MoveToEx(hdc, cx - 4 + o, cy - 13 + o, None);
+            let _ = LineTo(hdc, cx + 4 + o, cy - 13 + o);
+        }
+        ID_OPTIONS => {
+            let _ = Ellipse(hdc, cx - 9 + o, cy - 9 + o, cx + 9 + o, cy + 9 + o);
+            for (dx, dy) in [
+                (0, -14),
+                (0, 14),
+                (-14, 0),
+                (14, 0),
+                (-10, -10),
+                (10, 10),
+                (-10, 10),
+                (10, -10),
+            ] {
+                let _ = MoveToEx(hdc, cx + dx * 2 / 3 + o, cy + dy * 2 / 3 + o, None);
+                let _ = LineTo(hdc, cx + dx + o, cy + dy + o);
+            }
+        }
+        ID_SCHEDULER => {
+            let _ = Ellipse(hdc, cx - 14 + o, cy - 11 + o, cx + 14 + o, cy + 15 + o);
+            let _ = MoveToEx(hdc, cx + o, cy + 2 + o, None);
+            let _ = LineTo(hdc, cx + o, cy - 7 + o);
+            let _ = MoveToEx(hdc, cx + o, cy + 2 + o, None);
+            let _ = LineTo(hdc, cx + 7 + o, cy + 5 + o);
+        }
+        _ => {
+            // thumbs-up-ish outline for Tell a Friend
+            let _ = Rectangle(hdc, cx - 12 + o, cy - 2 + o, cx - 3 + o, cy + 13 + o);
+            let _ = MoveToEx(hdc, cx - 3 + o, cy + 10 + o, None);
+            let _ = LineTo(hdc, cx + 11 + o, cy + 10 + o);
+            let _ = LineTo(hdc, cx + 13 + o, cy - 4 + o);
+            let _ = LineTo(hdc, cx + 2 + o, cy - 4 + o);
+            let _ = LineTo(hdc, cx + 4 + o, cy - 13 + o);
+        }
+    }
+    let _ = SelectObject(hdc, old_pen);
+    let _ = SelectObject(hdc, old_brush);
+    let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(pen.0));
+    // Label below icon, ellipsised like the reference.
+    let label = TOOLBAR
+        .iter()
+        .find(|(_, id)| *id == ctl_id)
+        .map(|(l, _)| *l)
+        .unwrap_or("");
+    // Stop Queue shares ID_STOP_ALL with Stop All; disambiguate by x.
+    let label = if ctl_id == ID_STOP_ALL && rc.left > 500 {
+        "Stop Queue"
+    } else {
+        label
+    };
+    let mut text = wide(label);
+    let text_len = text.len().saturating_sub(1);
+    SetTextColor(hdc, COLORREF(Palette::colorref(pal.text)));
+    SetBkMode(hdc, TRANSPARENT);
+    let mut lrc = RECT {
+        left: rc.left + 1,
+        top: rc.bottom - 26,
+        right: rc.right - 1,
+        bottom: rc.bottom - 4,
+    };
+    let _ = DrawTextW(
+        hdc,
+        &mut text[..text_len],
+        &mut lrc,
+        DT_CENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+    );
+    LRESULT(1)
+}
+
+fn show_tip_of_day() {
+    let mut day = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| (d.as_secs() / 86_400) as usize)
+        .unwrap_or(0);
+    loop {
+        let r = unsafe { dialogs::show_generic(catalog::tip_of_day(day)) };
+        if r.button == Some(0) {
+            day += 1;
+        } else {
+            break;
+        }
+    }
+}
 
 unsafe fn on_create(hwnd: HWND) {
     let hinstance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
     let _ = SetMenu(hwnd, build_menu());
 
-    for (label, id) in TOOLBAR {
+    for (i, (label, id)) in TOOLBAR.iter().enumerate() {
+        let (label, id) = (*label, *id);
         let btn = create_child(
             w!("BUTTON"),
             label,
-            WINDOW_STYLE(BS_PUSHBUTTON as u32),
+            WINDOW_STYLE(BS_OWNERDRAW as u32),
             id,
             hwnd,
             hinstance,
         );
         set_font(btn);
+        set_hwnd(&TOOLBAR_HWNDS[i], btn);
     }
     set_hwnd(
         &CATEGORY_HWND_RAW,
         create_child(
-            w!("LISTBOX"),
+            w!("SysTreeView32"),
             "",
-            WINDOW_STYLE(LBS_NOTIFY as u32) | WS_VSCROLL | WS_BORDER,
+            // TVS_HASBUTTONS|HASLINES|LINESATROOT|SHOWSELALWAYS
+            WINDOW_STYLE(0x0001 | 0x0002 | 0x0004 | 0x0020) | WS_VSCROLL | WS_BORDER,
             ID_CATEGORIES,
             hwnd,
             hinstance,
@@ -1043,6 +1203,10 @@ unsafe fn on_create(hwnd: HWND) {
     set_font(STATUS_HWND());
     apply_column_mask();
     SetTimer(hwnd, TIMER_ID, 500, None);
+    if settings().show_tips {
+        // Post so the main window paints first.
+        let _ = PostMessageW(hwnd, WM_COMMAND, WPARAM(ID_TIPS), LPARAM(0));
+    }
     layout(hwnd);
     refresh_table();
 }
@@ -1051,25 +1215,26 @@ unsafe fn layout(hwnd: HWND) {
     let mut rect = RECT::default();
     let _ = GetClientRect(hwnd, &mut rect);
     let (w, h) = (rect.right, rect.bottom);
-    let toolbar_h = 44;
+    let toolbar_h = 80;
     let status_h = 24;
-    let tree_w = 210;
+    let tree_w = 152;
     // Toolbar buttons across the top.
-    let btn_w = 104;
-    for (i, (_, id)) in TOOLBAR.iter().enumerate() {
-        if let Ok(btn) = GetDlgItem(hwnd, *id as i32) {
-            let _ = MoveWindow(btn, 8 + i as i32 * (btn_w + 6), 6, btn_w, 32, true);
+    let btn_w = 80;
+    for (i, raw) in TOOLBAR_HWNDS.iter().enumerate() {
+        let btn = hwnd_of(raw);
+        if !btn.is_invalid() {
+            let _ = MoveWindow(btn, 2 + i as i32 * btn_w, 2, btn_w, 76, true);
         }
     }
     let body_y = toolbar_h;
     let body_h = (h - toolbar_h - status_h).max(50);
-    let _ = MoveWindow(CATEGORY_HWND(), 4, body_y + 4, tree_w - 8, body_h - 8, true);
+    let _ = MoveWindow(CATEGORY_HWND(), 2, body_y + 2, tree_w - 4, body_h - 4, true);
     let _ = MoveWindow(
         TABLE_HWND(),
-        tree_w + 4,
-        body_y + 4,
-        (w - tree_w - 8).max(100),
-        body_h - 8,
+        tree_w + 2,
+        body_y + 2,
+        (w - tree_w - 4).max(100),
+        body_h - 4,
         true,
     );
     let _ = MoveWindow(STATUS_HWND(), 0, h - status_h, w, status_h, true);
@@ -1144,36 +1309,122 @@ fn all_category_names() -> Vec<String> {
     names
 }
 
-/// Left list entries: built-ins, then customs, then Unfinished/Finished.
-fn category_list_entries() -> Vec<String> {
-    let mut entries: Vec<String> = CATEGORIES[..7].iter().map(|n| n.to_string()).collect();
-    if let Ok(customs) = state().custom_categories.lock() {
-        entries.extend(customs.iter().cloned());
-    }
-    entries.push("Unfinished".into());
-    entries.push("Finished".into());
-    entries
-}
-
+/// Nested Categories tree matching the owner reference:
+/// All Downloads / Unfinished / Finished (each with subcategories),
+/// Grabber projects, Queues (Main download queue, Synchronization).
 unsafe fn rebuild_category_list() {
-    let entries = category_list_entries();
-    send_msg(CATEGORY_HWND(), LB_RESETCONTENT, None, None);
-    for cat in &entries {
-        let t = wide(cat);
+    // TVM_DELETEITEM=0x1101 (TVI_ROOT=-0x10000), TVM_INSERTITEMW=0x1132,
+    // TVM_EXPAND=0x1102 (TVE_EXPAND=2), TVM_SELECTITEM=0x110B (TVGN_CARET=9)
+    send_msg(CATEGORY_HWND(), 0x1101, None, Some(LPARAM(-65536)));
+    let subs = [
+        "General",
+        "Compressed",
+        "Documents",
+        "Music",
+        "Programs",
+        "Video",
+    ];
+    let customs: Vec<String> = state()
+        .custom_categories
+        .lock()
+        .map(|c| c.clone())
+        .unwrap_or_default();
+    let mut filters: Vec<String> = Vec::new();
+    let mut insert = |parent: isize, label: &str, filter: &str| -> isize {
+        let idx = filters.len();
+        filters.push(filter.to_string());
+        let mut text = wide(label);
+        // TVITEMW layout via raw struct mirror (mask, hItem, state,
+        // stateMask, pszText, cchTextMax, iImage, iSelectedImage,
+        // cChildren, lParam)
+        #[repr(C)]
+        struct TvItem {
+            mask: u32,
+            h_item: isize,
+            state: u32,
+            state_mask: u32,
+            psz_text: *mut u16,
+            cch_text_max: i32,
+            i_image: i32,
+            i_selected_image: i32,
+            c_children: i32,
+            l_param: isize,
+        }
+        #[repr(C)]
+        struct TvInsert {
+            h_parent: isize,
+            h_insert_after: isize,
+            item: TvItem,
+        }
+        let ins = TvInsert {
+            h_parent: parent,
+            h_insert_after: -65534, // TVI_LAST
+            item: TvItem {
+                mask: 0x0001 | 0x0004, // TVIF_TEXT | TVIF_PARAM
+                h_item: 0,
+                state: 0,
+                state_mask: 0,
+                psz_text: text.as_mut_ptr(),
+                cch_text_max: 0,
+                i_image: 0,
+                i_selected_image: 0,
+                c_children: 0,
+                l_param: idx as isize,
+            },
+        };
         send_msg(
             CATEGORY_HWND(),
-            LB_ADDSTRING,
+            0x1132,
             None,
-            Some(LPARAM(t.as_ptr() as isize)),
-        );
-    }
+            Some(LPARAM(&ins as *const _ as isize)),
+        )
+        .0
+    };
     let filter = state()
         .category_filter
         .lock()
         .map(|f| f.clone())
         .unwrap_or_default();
-    let sel = entries.iter().position(|e| *e == filter).unwrap_or(0);
-    send_msg(CATEGORY_HWND(), LB_SETCURSEL, Some(WPARAM(sel)), None);
+    let mut selected: isize = 0;
+    for root in ["All Downloads", "Unfinished", "Finished"] {
+        let h = insert(0, root, root);
+        if filter == root {
+            selected = h;
+        }
+        for sub in subs {
+            let f = if root == "All Downloads" { sub } else { root };
+            let hc = insert(h, sub, f);
+            if root == "All Downloads" && filter == sub {
+                selected = hc;
+            }
+        }
+        if root == "All Downloads" {
+            for c in &customs {
+                let hc = insert(h, c, c);
+                if &filter == c {
+                    selected = hc;
+                }
+            }
+        }
+        send_msg(CATEGORY_HWND(), 0x1102, Some(WPARAM(2)), Some(LPARAM(h)));
+    }
+    let g = insert(0, "Grabber projects", "All Downloads");
+    let _ = g;
+    let q = insert(0, "Queues", "All Downloads");
+    insert(q, "Main download queue", "All Downloads");
+    insert(q, "Synchronization", "All Downloads");
+    send_msg(CATEGORY_HWND(), 0x1102, Some(WPARAM(2)), Some(LPARAM(q)));
+    if let Ok(mut f) = TREE_FILTERS.lock() {
+        *f = filters;
+    }
+    if selected != 0 {
+        send_msg(
+            CATEGORY_HWND(),
+            0x110B,
+            Some(WPARAM(9)),
+            Some(LPARAM(selected)),
+        );
+    }
 }
 
 /// #2: hide columns by zero width, restore defaults for shown ones.
@@ -1890,7 +2141,7 @@ unsafe fn add_url_dialog(parent: HWND) {
         let cancel = create_child(
             w!("BUTTON"),
             "Cancel",
-            WINDOW_STYLE(BS_PUSHBUTTON as u32),
+            WINDOW_STYLE(BS_OWNERDRAW as u32),
             ID_URL_CANCEL,
             hwnd,
             hinstance,
@@ -3362,9 +3613,14 @@ unsafe fn on_command(hwnd: HWND, id: usize) {
                 .unwrap_or_default();
             dialogs::show_category_properties(&filter);
         }
-        ID_TIPS => {
-            dialogs::show_generic(catalog::tips());
+        ID_TELL_FRIEND => {
+            message(
+                hwnd,
+                "Tell a Friend",
+                "Share Jubayer Download Manager with a friend: send them the installer and this name. Thank you!",
+            );
         }
+        ID_TIPS => show_tip_of_day(),
         ID_SCHEDULER => dialogs::show_scheduler(),
         ID_GRABBER => dialogs::show_grabber(),
         ID_OPTIONS => dialogs::show_options(),
@@ -3376,18 +3632,7 @@ unsafe fn on_command(hwnd: HWND, id: usize) {
             let _ = save_ui_settings(s);
             apply_theme();
         }
-        ID_CATEGORIES => {
-            let sel = send_msg(CATEGORY_HWND(), LB_GETCURSEL, None, None).0;
-            if sel >= 0 {
-                let entries = category_list_entries();
-                if let Some(cat) = entries.get(sel as usize) {
-                    if let Ok(mut filter) = app.category_filter.lock() {
-                        *filter = cat.to_string();
-                    }
-                    refresh_table();
-                }
-            }
-        }
+        ID_CATEGORIES => {} // tree selection arrives via WM_NOTIFY
         _ => {}
     }
 }
@@ -3411,6 +3656,26 @@ unsafe extern "system" fn wnd_proc(
             }
             LRESULT(0)
         }
+        WM_DRAWITEM => draw_toolbar_button(lparam),
+        WM_ERASEBKGND => {
+            let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
+            let mut rect = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rect);
+            let pal = palette();
+            let bg = CreateSolidBrush(COLORREF(Palette::colorref(pal.bg)));
+            let _ = FillRect(hdc, &rect, bg);
+            let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(bg.0));
+            let strip = CreateSolidBrush(COLORREF(Palette::colorref(pal.surface)));
+            let trc = RECT {
+                left: 0,
+                top: 0,
+                right: rect.right,
+                bottom: 80,
+            };
+            let _ = FillRect(hdc, &trc, strip);
+            let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(strip.0));
+            LRESULT(1)
+        }
         WM_TIMER => {
             on_timer();
             LRESULT(0)
@@ -3428,6 +3693,23 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_NOTIFY => {
             let hdr = &*(lparam.0 as *const NMHDR);
+            if hdr.idFrom == ID_CATEGORIES && hdr.code as i32 == -402 {
+                // TVN_SELCHANGEDW: itemNew TVITEMW follows NMHDR+action;
+                // its lParam is the TREE_FILTERS index we stored.
+                let base = lparam.0 as *const u8;
+                let l_param = *(base.add(24 + 8 + 56 + 48) as *const isize);
+                if let Ok(filters) = TREE_FILTERS.lock() {
+                    if let Some(cat) = filters.get(l_param as usize) {
+                        if let Ok(mut f) = state().category_filter.lock() {
+                            *f = cat.clone();
+                        }
+                    }
+                }
+                refresh_table();
+            }
+            if hdr.idFrom == ID_CATEGORIES && hdr.code == NM_DBLCLK {
+                on_command(hwnd, ID_CATEGORY_PROPS);
+            }
             if hdr.idFrom == ID_TABLE && hdr.code == NM_DBLCLK {
                 if let Some(did) = selected_download_id() {
                     dialogs::show_progress(did);
