@@ -1,0 +1,131 @@
+# JDM CI. Canonical copy: .github/workflows/ci.yml (this docs/ci/ copy is
+# kept in sync). Owner rule: do not run CI repeatedly. Local check first,
+# confirm the fix locally, then CI once per milestone. JDM only, never IDM.
+name: JDM CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+jobs:
+  windows:
+    name: Windows test + build + installer + screenshot
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt, llvm-tools-preview
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Clippy (deny warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Unit + integration tests (real Windows)
+        run: cargo test --workspace
+      - name: Coverage (core/engine/store, honest %)
+        shell: pwsh
+        run: |
+          cargo install cargo-llvm-cov --locked
+          pwsh scripts/coverage.ps1
+      - name: Build extension files
+        shell: pwsh
+        run: node extension/package.mjs
+      - name: Stage official signed WinDivert 2.2.2 (x64 + LICENSE)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://reqrypt.org/download/WinDivert-2.2.2-A.zip" -OutFile "$env:RUNNER_TEMP\windivert.zip"
+          Expand-Archive "$env:RUNNER_TEMP\windivert.zip" -DestinationPath "$env:RUNNER_TEMP\windivert" -Force
+          Copy-Item "$env:RUNNER_TEMP\windivert\WinDivert-2.2.2-A\x64\WinDivert.dll" installer\vendor\windivert\x64\
+          Copy-Item "$env:RUNNER_TEMP\windivert\WinDivert-2.2.2-A\x64\WinDivert64.sys" installer\vendor\windivert\x64\
+          Copy-Item "$env:RUNNER_TEMP\windivert\WinDivert-2.2.2-A\LICENSE" installer\vendor\windivert\
+          Get-AuthenticodeSignature installer\vendor\windivert\x64\WinDivert64.sys | Format-List Status,SignerCertificate
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
+      - name: Build JDM.exe + JDM-Setup.exe (unsigned, SHA-256 printed)
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          Write-Host "JDM version: $v"
+          pwsh installer/build.ps1 -Version $v
+      - name: Visual regression screenshot (JDM only)
+        shell: pwsh
+        run: |
+          pip install Pillow
+          python tests/visual/compare.py --self-test
+          powershell -ExecutionPolicy Bypass -File tests/visual/capture.ps1 -Exe dist\JDM.exe -Out jdm-main.png
+          python tests/visual/compare.py jdm-main.png docs/images/ui-reference.png --json --diff-out jdm-main.diff.png | Tee-Object ssim.json
+      - name: Installer silent install + uninstall smoke (real Windows)
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\JDM-install-test"
+          $p = Start-Process dist\JDM-Setup.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=$dir" -Wait -PassThru
+          Write-Host "install exit: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "installer failed $($p.ExitCode)" }
+          foreach ($f in @("JDM.exe","jdm-msghost.exe","extension\chrome-edge\manifest.json","Languages\jdm_en.lng","unins000.exe")) {
+            if (-not (Test-Path "$dir\$f")) { throw "installed file missing: $f" }
+            Write-Host "installed: $f"
+          }
+          $u = Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
+          Write-Host "uninstall exit: $($u.ExitCode)"
+          if ($u.ExitCode -ne 0) { throw "uninstaller failed $($u.ExitCode)" }
+          if (Test-Path "$dir\JDM.exe") { throw "JDM.exe still present after uninstall" }
+          Write-Host "installer smoke: PASS"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: jdm-windows
+          path: |
+            dist/JDM.exe
+            dist/JDMMsgHost.exe
+            dist/JDM-Setup.exe
+            dist/JDM-Setup.exe.sha256
+            coverage/summary.txt
+            coverage/lcov.info
+            jdm-main.png
+            jdm-main.diff.png
+            ssim.json
+          if-no-files-found: warn
+  linux:
+    name: Linux tests + Wine/SSIM/Playwright
+    runs-on: ubuntu-latest
+    needs: windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, llvm-tools-preview
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test -p jdm-core -p jdm-engine -p jdm-store
+      - name: Install Wine/Xvfb/xdotool/ImageMagick + Playwright
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq wine64 xvfb xdotool imagemagick
+          npm i -D playwright && npx playwright install --with-deps chromium
+      - name: Extension tests + validate
+        run: |
+          node --test extension/tests/*.test.mjs
+          node extension/package.mjs
+          node extension/validate.mjs extension/dist/chrome-edge extension/dist/firefox
+      - uses: actions/download-artifact@v4
+        with:
+          name: jdm-windows
+          path: ci-windows
+      - name: Wine+Xvfb smoke + SSIM/pixel-diff (Windows-built JDM.exe)
+        run: |
+          pip install Pillow
+          python3 tests/visual/compare.py --self-test
+          bash scripts/wine-smoke.sh ci-windows/dist/JDM.exe dist/wine-smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jdm-wine-smoke
+          path: |
+            dist/wine-smoke/
+            dist/playwright-extension.png
+          if-no-files-found: warn
+      - name: Playwright extension load + screenshot
+        run: xvfb-run -a node scripts/playwright-extension.mjs
+      - name: Coverage (core/engine/store, honest %)
+        run: |
+          cargo install cargo-llvm-cov --locked
+          ./scripts/coverage.sh

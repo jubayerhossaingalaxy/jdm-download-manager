@@ -1,11 +1,11 @@
-# JDM CI — workflow-scope blocked (honest status)
+# JDM CI — live (workflow scope granted 2026-12-30)
 
 | বিষয় | সত্যি কথা |
 |---|---|
-| Workflow ফাইল | `docs/ci/ci.yml` — ইচ্ছা করে এখানে রাখা |
-| `.github/workflows/`-এ নেই কেন | বর্তমান GitHub token-এ `workflow` scope নেই; ওই পথে push করলে GitHub reject করবে |
-| Push করা হয়েছে? | ❌ না — এই unit থেকে কোনো push/CI run হয়নি |
-| চালু করতে হলে | Owner workflow scope দিলে, বা GitHub web UI দিয়ে ফাইলটা `.github/workflows/ci.yml`-তে বসালে, হুবহু একই ফাইল চলবে |
+| Workflow ফাইল | `.github/workflows/ci.yml` (canonical) + `docs/ci/ci.yml` sync copy |
+| Account | jubayerhossaingalaxy, token scopes-এ `workflow` আছে |
+| Push | main-এ push হলেই একবার CI run (milestone rule) |
+| Windows job | fmt/clippy/test/coverage, Inno installer build, screenshot+SSIM, silent install/uninstall smoke |
 | CI নিয়ম | বারবার CI নয় — আগে local check, fix নিশ্চিত, তারপর milestone-এ একবার |
 | IDM binary | CI-তে কখনো run নয়; শুধু JDM build/run + owner-এর screenshot reference |
 
