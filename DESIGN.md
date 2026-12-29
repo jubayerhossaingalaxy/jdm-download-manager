@@ -55,6 +55,11 @@ is the base and wins over anything written here.
 
 ## Reference docs
 
+- **UI/UX specification: `docs/UI-UX.md`** — owner-approved flat
+  dark/light style (main window, menus, tray, dialogs, icons,
+  spacing, colours, approved demo). Read it before any UI change;
+  it wins over the starting tokens above where they differ.
+
 - Project structure: `docs/jdm-architecture-tree.txt` — the modern
   modular architecture tree (crates, extension, installer, resources,
   tests, docs) with a tech note per file. New UI files land where that

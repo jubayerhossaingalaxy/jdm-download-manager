@@ -28,7 +28,10 @@ use windows::Win32::Foundation::{
     GetLastError, SetLastError, COLORREF, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HINSTANCE, HWND,
     LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR,
+    DWMWA_USE_IMMERSIVE_DARK_MODE,
+};
 use windows::Win32::Graphics::Gdi::{
     AlphaBlend, BeginPaint, CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW, CreatePen,
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, FrameRect, GetDC,
@@ -142,6 +145,8 @@ const ID_DROP_TARGET: usize = 232;
 const ID_CTX_OPEN: usize = 233;
 const ID_CTX_OPEN_WITH: usize = 234;
 const ID_CTX_FOLDER: usize = 235;
+const ID_CONTACT_US: usize = 236;
+const ID_ORDER_ONLINE: usize = 237;
 /// Project page of the owner's repository (own project, public).
 pub(crate) const HOMEPAGE_URL: &str =
     "https://github.com/jubayerhossaingalaxy/jdm-download-manager";
@@ -379,7 +384,7 @@ pub(crate) unsafe fn create_window_ex(
     inst: Option<HINSTANCE>,
     param: Option<*const core::ffi::c_void>,
 ) -> windows::core::Result<HWND> {
-    CreateWindowExW(
+    let hwnd = CreateWindowExW(
         ex,
         class,
         title,
@@ -392,7 +397,45 @@ pub(crate) unsafe fn create_window_ex(
         menu.unwrap_or_default(),
         inst.unwrap_or_default(),
         param,
-    )
+    )?;
+    // Flat dialog borders (v0.6.16): every captioned window (main +
+    // all dialogs) gets the flat popup palette on its DWM frame —
+    // border/caption/text colours follow Dark/Light, no raised edge.
+    if style.0 & WS_CAPTION.0 != 0 {
+        apply_flat_frame(hwnd);
+    }
+    Ok(hwnd)
+}
+
+/// DWM frame colours from the flat popup palette. Attribute ids:
+/// 34 border, 35 caption, 36 text (Windows 11; ignored on older
+/// Windows, where immersive dark mode still applies).
+pub(crate) unsafe fn apply_flat_frame(hwnd: HWND) {
+    let pal = palette();
+    let dark: i32 = if Palette::theme_is_dark(settings().theme) {
+        1
+    } else {
+        0
+    };
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_USE_IMMERSIVE_DARK_MODE,
+        &dark as *const _ as *const core::ffi::c_void,
+        std::mem::size_of::<i32>() as u32,
+    );
+    for (attr, rgb) in [
+        (DWMWA_BORDER_COLOR, pal.popup_border),
+        (DWMWA_CAPTION_COLOR, pal.popup_bg),
+        (DWMWA_TEXT_COLOR, pal.text),
+    ] {
+        let color = Palette::colorref(rgb);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            attr,
+            &color as *const _ as *const core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
 }
 
 /// Register a dialog window class (repeat registration is a no-op).
@@ -1355,6 +1398,7 @@ pub(crate) unsafe fn apply_theme() {
         &flag as *const _ as *const core::ffi::c_void,
         std::mem::size_of::<i32>() as u32,
     );
+    apply_flat_frame(main);
     let bg = Palette::colorref(pal.body_bg) as isize;
     let text = Palette::colorref(pal.text) as isize;
     send_msg(TABLE_HWND(), LVM_SETBKCOLOR, None, Some(LPARAM(bg)));
@@ -1399,6 +1443,8 @@ pub(crate) unsafe fn apply_theme() {
             (ID_THEME_BASE + settings().theme.min(1) as usize) as u32,
             MF_BYCOMMAND.0,
         );
+        // Flat popup background follows the new Dark/Light theme.
+        let _ = style_menu_flat(menu);
     }
     install_tree_icons();
     for raw in MENU_HWNDS.iter().chain(TOOLBAR_HWNDS.iter()) {
@@ -1903,27 +1949,259 @@ unsafe fn show_main_window() {
     let _ = SetForegroundWindow(main);
 }
 
+// ---------------------------------------------------------------------
+// Flat owner-drawn popup menus (v0.6.16, owner tray-menu screenshot
+// 2026-12-30): every popup in the app — tray, main-menu strip,
+// table right-click, queue/limiter submenus — is converted to
+// MF_OWNERDRAW and painted flat from the palette popup tokens
+// (dark #202020 bg / #2B2B2B hover measured; light white / #E5E5E5).
+// Native menus stayed white in dark mode; this is our own drawing.
+// ---------------------------------------------------------------------
+
+struct FlatMenuItem {
+    text: String,
+    separator: bool,
+    submenu: bool,
+}
+
+/// Background brush shared by all flat menus; replaced (old deleted)
+/// when the theme changes so open-menu colour follows Dark/Light.
+static FLAT_MENU_BRUSH_RAW: AtomicUsize = AtomicUsize::new(0);
+
+unsafe fn flat_menu_brush() -> HBRUSH {
+    let brush = CreateSolidBrush(COLORREF(Palette::colorref(palette().popup_bg)));
+    let old = FLAT_MENU_BRUSH_RAW.swap(brush.0 as usize, Ordering::Relaxed);
+    if old != 0 {
+        let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(old as *mut _));
+    }
+    brush
+}
+
+/// Convert every item of `menu` (recursing into submenus) to flat
+/// owner-drawn items and set the flat background. Returns the heap
+/// item-data pointers so transient menus can free them after
+/// DestroyMenu; the persistent main menu keeps them for its life.
+/// Safe to call again after a theme change: already-owner-drawn
+/// items keep their data, only the background brush is refreshed.
+unsafe fn style_menu_flat(menu: HMENU) -> Vec<usize> {
+    let mut owned = Vec::new();
+    if menu.is_invalid() {
+        return owned;
+    }
+    let info = MENUINFO {
+        cbSize: std::mem::size_of::<MENUINFO>() as u32,
+        fMask: MIM_BACKGROUND | MIM_APPLYTOSUBMENUS,
+        hbrBack: flat_menu_brush(),
+        ..Default::default()
+    };
+    let _ = SetMenuInfo(menu, &info);
+    let count = GetMenuItemCount(menu);
+    for pos in 0..count.max(0) {
+        let mut mii = MENUITEMINFOW {
+            cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+            fMask: MIIM_FTYPE | MIIM_ID | MIIM_SUBMENU | MIIM_STATE | MIIM_DATA | MIIM_STRING,
+            ..Default::default()
+        };
+        if GetMenuItemInfoW(menu, pos as u32, true, &mut mii).is_err() {
+            continue;
+        }
+        if !mii.hSubMenu.is_invalid() {
+            owned.extend(style_menu_flat(mii.hSubMenu));
+        }
+        if mii.fType.0 & MFT_OWNERDRAW.0 != 0 {
+            continue; // already flat (theme refresh)
+        }
+        let separator = mii.fType.0 & MFT_SEPARATOR.0 != 0;
+        let mut text = String::new();
+        if !separator && mii.cch > 0 {
+            let mut buf = vec![0u16; mii.cch as usize + 1];
+            mii.dwTypeData = windows::core::PWSTR(buf.as_mut_ptr());
+            mii.cch = buf.len() as u32;
+            if GetMenuItemInfoW(menu, pos as u32, true, &mut mii).is_ok() {
+                let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                text = String::from_utf16_lossy(&buf[..end]);
+            }
+        }
+        let item = Box::new(FlatMenuItem {
+            text,
+            separator,
+            submenu: !mii.hSubMenu.is_invalid(),
+        });
+        let ptr = Box::into_raw(item) as usize;
+        owned.push(ptr);
+        let set = MENUITEMINFOW {
+            cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+            fMask: MIIM_FTYPE | MIIM_DATA,
+            fType: MENU_ITEM_TYPE(mii.fType.0 | MFT_OWNERDRAW.0),
+            dwItemData: ptr,
+            ..Default::default()
+        };
+        let _ = SetMenuItemInfoW(menu, pos as u32, true, &set);
+    }
+    owned
+}
+
+/// Free item data of a transient menu after DestroyMenu.
+unsafe fn free_flat_menu_items(owned: Vec<usize>) {
+    for ptr in owned {
+        drop(Box::from_raw(ptr as *mut FlatMenuItem));
+    }
+}
+
+/// WM_MEASUREITEM for flat menus: 28px rows like the owner
+/// screenshot, 9px separators, check gutter + arrow room included.
+unsafe fn measure_flat_menu_item(lparam: LPARAM) -> LRESULT {
+    let base = lparam.0 as *mut u8;
+    let item = &*(*(base.add(24) as *const usize) as *const FlatMenuItem);
+    let (w, h) = if item.separator {
+        (180, 9)
+    } else {
+        ((text_width(MAIN_HWND(), &item.text) + 64).max(180), 28)
+    };
+    *(base.add(12) as *mut u32) = w as u32; // itemWidth
+    *(base.add(16) as *mut u32) = h as u32; // itemHeight
+    LRESULT(1)
+}
+
+/// WM_DRAWITEM for flat menus (CtlType ODT_MENU): flat bg, hover
+/// row, check mark in the gutter, submenu arrow, dim separator.
+unsafe fn draw_flat_menu_item(lparam: LPARAM) -> LRESULT {
+    let base = lparam.0 as *const u8;
+    let state = *(base.add(16) as *const u32);
+    let hdc = HDC(*(base.add(32) as *const isize) as *mut _);
+    let rc = *(base.add(40) as *const RECT);
+    let item = &*(*(base.add(56) as *const usize) as *const FlatMenuItem);
+    let pal = palette();
+    let selected = state & 0x0001 != 0; // ODS_SELECTED
+    let grayed = state & 0x0006 != 0; // ODS_GRAYED | ODS_DISABLED
+    let checked = state & 0x0008 != 0; // ODS_CHECKED
+    let bg = if selected && !grayed && !item.separator {
+        pal.popup_hover
+    } else {
+        pal.popup_bg
+    };
+    let brush = CreateSolidBrush(COLORREF(Palette::colorref(bg)));
+    let _ = FillRect(hdc, &rc, brush);
+    let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(brush.0));
+    if item.separator {
+        let y = (rc.top + rc.bottom) / 2;
+        let pen = CreatePen(PS_SOLID, 1, COLORREF(Palette::colorref(pal.popup_sep)));
+        let old_pen = SelectObject(hdc, windows::Win32::Graphics::Gdi::HGDIOBJ(pen.0));
+        let _ = MoveToEx(hdc, rc.left + 8, y, None);
+        let _ = LineTo(hdc, rc.right - 8, y);
+        let _ = SelectObject(hdc, old_pen);
+        let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(pen.0));
+        return LRESULT(1);
+    }
+    let fg = if grayed { pal.muted } else { pal.text };
+    if checked {
+        // Flat check mark in the 28px gutter.
+        let pen = CreatePen(PS_SOLID, 2, COLORREF(Palette::colorref(fg)));
+        let old_pen = SelectObject(hdc, windows::Win32::Graphics::Gdi::HGDIOBJ(pen.0));
+        let cy = (rc.top + rc.bottom) / 2;
+        let _ = MoveToEx(hdc, rc.left + 9, cy, None);
+        let _ = LineTo(hdc, rc.left + 13, cy + 4);
+        let _ = LineTo(hdc, rc.left + 20, cy - 5);
+        let _ = SelectObject(hdc, old_pen);
+        let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(pen.0));
+    }
+    let old_font = SelectObject(hdc, ui_font());
+    let _ = SetBkMode(hdc, TRANSPARENT);
+    let _ = SetTextColor(hdc, COLORREF(Palette::colorref(fg)));
+    let mut text_rc = RECT {
+        left: rc.left + 28,
+        right: rc.right - 24,
+        ..rc
+    };
+    let mut units: Vec<u16> = item.text.encode_utf16().collect();
+    let _ = DrawTextW(
+        hdc,
+        &mut units,
+        &mut text_rc,
+        DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
+    );
+    let _ = SelectObject(hdc, old_font);
+    if item.submenu {
+        // Flat right-pointing arrow, like the screenshot's ">".
+        let cy = (rc.top + rc.bottom) / 2;
+        let pts = [
+            POINT {
+                x: rc.right - 16,
+                y: cy - 5,
+            },
+            POINT {
+                x: rc.right - 16,
+                y: cy + 5,
+            },
+            POINT {
+                x: rc.right - 10,
+                y: cy,
+            },
+        ];
+        let pen = CreatePen(PS_SOLID, 1, COLORREF(Palette::colorref(fg)));
+        let fill = CreateSolidBrush(COLORREF(Palette::colorref(fg)));
+        let old_pen = SelectObject(hdc, windows::Win32::Graphics::Gdi::HGDIOBJ(pen.0));
+        let old_brush = SelectObject(hdc, windows::Win32::Graphics::Gdi::HGDIOBJ(fill.0));
+        let _ = Polygon(hdc, &pts);
+        let _ = SelectObject(hdc, old_pen);
+        let _ = SelectObject(hdc, old_brush);
+        let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(pen.0));
+        let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(fill.0));
+    }
+    LRESULT(1)
+}
+
+/// Tray menu in the owner's flat screenshot order (own words):
+/// Help / About JDM / Registration / Contact us / Order online /
+/// Speed Limiter > / Show drop target / Restore / Exit.
 unsafe fn tray_menu() {
     let menu = CreatePopupMenu().unwrap_or_default();
-    let _ = AppendMenuW(menu, MF_STRING, ID_TRAY_SHOW, w!("Open JDM"));
-    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-    let _ = AppendMenuW(menu, MF_STRING, ID_ADD, w!("Add new download"));
-    let _ = AppendMenuW(menu, MF_STRING, ID_STOP_ALL, w!("Pause All"));
-    let _ = AppendMenuW(menu, MF_STRING, ID_STOP_QUEUE, w!("Stop All"));
-    let _ = AppendMenuW(menu, MF_STRING, ID_RESUME_ALL, w!("Start queue"));
-    let _ = AppendMenuW(menu, MF_STRING, ID_STOP_QUEUE, w!("Stop queue"));
-    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-    let _ = AppendMenuW(menu, MF_STRING, ID_SCHEDULER, w!("Scheduler"));
-    let _ = AppendMenuW(menu, MF_STRING, ID_OPTIONS, w!("Options"));
-    let _ = AppendMenuW(menu, MF_STRING, ID_ABOUT, w!("About JDM"));
-    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-    let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, w!("Exit"));
+    let item = |m: HMENU, id: usize, text: &str| {
+        let _ = AppendMenuW(m, MF_STRING, id, PCWSTR(wide(text).as_ptr()));
+    };
+    let sep = |m: HMENU| {
+        let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
+    };
+    item(menu, ID_HELP_CONTENTS, "Help");
+    item(menu, ID_ABOUT, "About JDM");
+    item(menu, ID_REGISTRATION, "Registration");
+    sep(menu);
+    item(menu, ID_CONTACT_US, "Contact us");
+    item(menu, ID_ORDER_ONLINE, "Order online");
+    sep(menu);
+    let limiter = CreatePopupMenu().unwrap_or_default();
+    item(limiter, ID_SPEED_ON, "Turn on");
+    item(limiter, ID_SPEED_OFF, "Turn off");
+    let limited = settings().speed_limit_kbps > 0;
+    let _ = CheckMenuRadioItem(
+        limiter,
+        ID_SPEED_ON as u32,
+        ID_SPEED_OFF as u32,
+        if limited {
+            ID_SPEED_ON as u32
+        } else {
+            ID_SPEED_OFF as u32
+        },
+        MF_BYCOMMAND.0,
+    );
+    let _ = AppendMenuW(
+        menu,
+        MF_POPUP,
+        limiter.0 as usize,
+        PCWSTR(wide("Speed Limiter").as_ptr()),
+    );
+    item(menu, ID_DROP_TARGET, "Show drop target");
+    item(menu, ID_TRAY_SHOW, "Restore");
+    sep(menu);
+    item(menu, ID_EXIT, "Exit");
+    let owned = style_menu_flat(menu);
     let mut pt = POINT::default();
     let _ = GetCursorPos(&mut pt);
     // Required so the menu dismisses when clicking elsewhere.
     let _ = SetForegroundWindow(MAIN_HWND());
     let _ = TrackPopupMenu(menu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, MAIN_HWND(), None);
     let _ = DestroyMenu(menu);
+    free_flat_menu_items(owned);
 }
 
 // ---------------------------------------------------------------------
@@ -1945,14 +2223,18 @@ unsafe fn sync_categories_menu() {
     let v = CATEGORIES_VISIBLE.load(Ordering::Relaxed);
     let view = HMENU(VIEW_MENU_RAW.load(Ordering::Relaxed) as *mut _);
     if !view.is_invalid() {
-        let label = wide(categories_menu_label(v));
-        let _ = ModifyMenuW(
-            view,
-            ID_TOGGLE_CATEGORIES as u32,
-            MENU_ITEM_FLAGS(MF_BYCOMMAND.0 | MF_STRING.0),
-            ID_TOGGLE_CATEGORIES,
-            PCWSTR(label.as_ptr()),
-        );
+        // Flat owner-drawn item: relabel its item data in place
+        // (ModifyMenuW would turn it back into a native string item).
+        let mut mii = MENUITEMINFOW {
+            cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+            fMask: MIIM_DATA,
+            ..Default::default()
+        };
+        if GetMenuItemInfoW(view, ID_TOGGLE_CATEGORIES as u32, false, &mut mii).is_ok()
+            && mii.dwItemData != 0
+        {
+            (*(mii.dwItemData as *mut FlatMenuItem)).text = categories_menu_label(v).to_string();
+        }
     }
 }
 
@@ -2125,6 +2407,9 @@ unsafe fn build_menu() -> HMENU {
     let registration = CreatePopupMenu().unwrap_or_default();
     item(registration, ID_REGISTRATION, "Registration");
     sub(menu, "Registration", registration);
+    // Flat owner-drawn popups (v0.6.16); item data lives as long as
+    // the main menu does.
+    let _ = style_menu_flat(menu);
     menu
 }
 
@@ -2278,11 +2563,13 @@ unsafe fn table_context_menu(hwnd: HWND) {
     item(ID_SEGMENT_DETAIL, "Segment progress...", have);
     item(ID_MOVE_DOWNLOAD, "Move download...", have);
     item(ID_PROPERTIES, "Properties", have);
+    let owned = style_menu_flat(menu);
     let mut pt = POINT::default();
     let _ = GetCursorPos(&mut pt);
     let _ = SetForegroundWindow(hwnd);
     let _ = TrackPopupMenu(menu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, None);
     let _ = DestroyMenu(menu);
+    free_flat_menu_items(owned);
 }
 
 /// Open the selected download's file, its folder, or the "open with"
@@ -5823,6 +6110,10 @@ pub(crate) unsafe fn on_command(hwnd: HWND, id: usize) {
         ID_HELP_SCHED => dialogs::open_help_file("scheduler.html"),
         ID_HELP_GRABBER => dialogs::open_help_file("grabber.html"),
         ID_HOMEPAGE => open_url(HOMEPAGE_URL),
+        ID_CONTACT_US => open_url(&format!("{HOMEPAGE_URL}/issues")),
+        // Own licensing flow (never IDM serials): Order online opens
+        // the Registration dialog with our serial instructions.
+        ID_ORDER_ONLINE => dialogs::show_registration(),
         ID_CHECK_UPDATES => dialogs::show_quick_update(),
         ID_SPEED_ON => {
             let mut s = settings();
@@ -5908,7 +6199,18 @@ unsafe extern "system" fn wnd_proc(
             }
             LRESULT(0)
         }
+        WM_MEASUREITEM => {
+            // Flat popup menu items (CtlType ODT_MENU = 1).
+            if *(lparam.0 as *const u32) == 1 {
+                measure_flat_menu_item(lparam)
+            } else {
+                LRESULT(0)
+            }
+        }
         WM_DRAWITEM => {
+            if *(lparam.0 as *const u32) == 1 {
+                return draw_flat_menu_item(lparam);
+            }
             let ctl_id = *((lparam.0 as *const u8).add(4) as *const u32) as usize;
             if ctl_id == ID_CAT_CLOSE {
                 let base = lparam.0 as *const u8;

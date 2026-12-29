@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/jdm-core", "crates/jdm-engine", "crates/jdm-store", "crates/jdm-ui", "crates/jdm-app", "crates/jdm-msghost", "crates/jdm-license", "crates/jdm-update", "crates/jdm-netmon", "crates/jdm-components"]
 
 [workspace.package]
-version = "0.6.15"
+version = "0.6.16"
 edition = "2021"
 license = "LicenseRef-Proprietary"
 

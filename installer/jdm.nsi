@@ -1,4 +1,4 @@
-; JDM NSIS installer script -- v0.6.15
+; JDM NSIS installer script -- v0.6.16
 ; Built on Linux with makensis (NSIS 3.09):  makensis installer/jdm.nsi
 ; Inno Setup script (jdm.iss) is kept for Windows builds; this NSIS script
 ; produces the same install layout from dist/install-layout/JDM (185 files).
@@ -11,7 +11,7 @@ Unicode True
 !include "x64.nsh"
 
 !define APP_NAME "Jubayer Download Manager"
-!define APP_VERSION "0.6.15"
+!define APP_VERSION "0.6.16"
 !define APP_PUBLISHER "Jubayer Hossain"
 !define APP_EXE "JDM.exe"
 !define HOST_NAME "com.jubayerhossain.jdm"

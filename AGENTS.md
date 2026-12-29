@@ -3,6 +3,8 @@
 Guidance for any AI agent or automated assistant working in this folder.
 Read this file first, then `docs/clean-room-engine-spec.md` and
 `docs/study-completeness-audit.md` before changing anything.
+For any UI change read `docs/UI-UX.md` first (owner-approved flat
+dark/light style: main window, menus, tray, dialogs, icons, colours).
 
 ## What JDM is
 
@@ -300,3 +302,12 @@ never a Linux-only claim.
   path rules + force/prevent keys. First-run seeding in win.rs
   (seed_state_data_files, never overwrites) incl. Grabber/Projects +
   DwnlData dirs. Mapping: docs/clean-room-idm-zip-mapping-v0.6.14.md.
+- v0.6.16 flat style (2026-12-30, owner tray-menu screenshot + approved
+  main-window demo "I like it very much"): every popup menu owner-drawn
+  flat (style_menu_flat: tray, main-menu strip, table right-click,
+  submenus) from palette popup tokens (dark #202020/#2B2B2B measured,
+  light #FFFFFF/#E5E5E5); tray menu rebuilt Help/About JDM/
+  Registration/Contact us/Order online/Speed Limiter>/Show drop
+  target/Restore/Exit; dialogs/main flat DWM frame colours per theme.
+  UI spec saved in docs/UI-UX.md (referenced from AGENTS/DESIGN).
+  Light+Dark only. Real Windows runtime unverified.

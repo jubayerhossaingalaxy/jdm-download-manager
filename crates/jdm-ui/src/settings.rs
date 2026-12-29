@@ -28,6 +28,13 @@ pub struct Palette {
     /// Vertical separators between header columns (measured
     /// #636363 on the #202020 dark header; invisible white in light).
     pub header_sep: u32,
+    /// Flat popup/context menu (owner tray-menu screenshot
+    /// 2026-12-30, measured dark bg #202020, hover #2B2B2B):
+    /// every popup menu in the app is owner-drawn with these.
+    pub popup_bg: u32,
+    pub popup_hover: u32,
+    pub popup_border: u32,
+    pub popup_sep: u32,
 }
 
 /// Classic light theme — every value measured from the owner's IDM
@@ -45,6 +52,10 @@ pub const LIGHT: Palette = Palette {
     menu_bg: 0xFFFFFF,
     body_bg: 0xFFFFFF,
     header_sep: 0xFFFFFF,
+    popup_bg: 0xFFFFFF,
+    popup_hover: 0xE5E5E5,
+    popup_border: 0xD0D0D0,
+    popup_sep: 0xE0E0E0,
 };
 
 /// Classic dark theme (default) — every value measured from the
@@ -62,6 +73,10 @@ pub const DARK: Palette = Palette {
     menu_bg: 0x202020,
     body_bg: 0x393939,
     header_sep: 0x636363,
+    popup_bg: 0x202020,    // measured owner tray-menu screenshot
+    popup_hover: 0x2B2B2B, // measured hover row
+    popup_border: 0x3A3A3A,
+    popup_sep: 0x3D3D3D,
 };
 
 /// Only two themes (owner decision 2026-12-29): Dark Classic (0,
@@ -684,6 +699,11 @@ mod tests {
         assert_eq!(LIGHT.pane_border(), 0xDCDCDC);
         assert_eq!(LIGHT.text, 0x000000);
         assert!(Palette::theme_is_dark(0) && !Palette::theme_is_dark(1));
+        // Flat popup menu tokens (owner tray-menu screenshot
+        // 2026-12-30): dark #202020 bg / #2B2B2B hover, light white
+        // bg with a light-grey hover; only Dark/Light exist.
+        assert_eq!((DARK.popup_bg, DARK.popup_hover), (0x202020, 0x2B2B2B));
+        assert_eq!((LIGHT.popup_bg, LIGHT.popup_hover), (0xFFFFFF, 0xE5E5E5));
         assert_eq!(THEME_NAMES.len(), 2);
         assert_eq!(Palette::for_dark(true), DARK);
         assert_eq!(Palette::for_dark(false), LIGHT);
