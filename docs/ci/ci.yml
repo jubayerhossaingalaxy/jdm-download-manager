@@ -35,6 +35,7 @@ jobs:
         run: |
           Invoke-WebRequest -Uri "https://reqrypt.org/download/WinDivert-2.2.2-A.zip" -OutFile "$env:RUNNER_TEMP\windivert.zip"
           Expand-Archive "$env:RUNNER_TEMP\windivert.zip" -DestinationPath "$env:RUNNER_TEMP\windivert" -Force
+          New-Item -ItemType Directory -Path installer\vendor\windivert\x64 -Force | Out-Null
           Copy-Item "$env:RUNNER_TEMP\windivert\WinDivert-2.2.2-A\x64\WinDivert.dll" installer\vendor\windivert\x64\
           Copy-Item "$env:RUNNER_TEMP\windivert\WinDivert-2.2.2-A\x64\WinDivert64.sys" installer\vendor\windivert\x64\
           Copy-Item "$env:RUNNER_TEMP\windivert\WinDivert-2.2.2-A\LICENSE" installer\vendor\windivert\
