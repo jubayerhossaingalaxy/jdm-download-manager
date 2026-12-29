@@ -16,6 +16,12 @@ pub struct Palette {
     pub muted: u32,
     pub accent: u32,
     pub danger: u32,
+    /// Table header strip (custom-drawn; native header stays white).
+    pub header_bg: u32,
+    /// Dim table grid lines (native gridlines are bright system colour).
+    pub grid: u32,
+    /// Custom menu strip background (native menu bar stays white).
+    pub menu_bg: u32,
 }
 
 pub const LIGHT: Palette = Palette {
@@ -26,6 +32,9 @@ pub const LIGHT: Palette = Palette {
     muted: 0x5A5A5A,
     accent: 0x1B7A43, // deep green
     danger: 0xC0392B,
+    header_bg: 0xF7F7F7,
+    grid: 0xDCDCDC,
+    menu_bg: 0xF0F0F0,
 };
 
 pub const DARK: Palette = Palette {
@@ -36,6 +45,9 @@ pub const DARK: Palette = Palette {
     muted: 0xB0B0B0,
     accent: 0x2FA85C,
     danger: 0xE57373,
+    header_bg: 0x2E2E2E,
+    grid: 0x3A3A3A,
+    menu_bg: 0x202020,
 };
 
 impl Palette {
@@ -568,5 +580,12 @@ mod tests {
         assert!((r - 1.0).abs() < 0.01 && (g - 0.502).abs() < 0.01 && b == 0.0 && a == 1.0);
         assert_eq!(Palette::for_dark(true), DARK);
         assert_eq!(Palette::for_dark(false), LIGHT);
+        // Owner screenshot v0.6.0: dark header/menu must not be white,
+        // grid must be dimmer than the text; light stays light.
+        const {
+            assert!(DARK.header_bg < 0x404040 && DARK.menu_bg < 0x404040);
+            assert!(DARK.grid < 0x606060);
+            assert!(LIGHT.header_bg > 0xE0E0E0 && LIGHT.menu_bg > 0xE0E0E0);
+        }
     }
 }

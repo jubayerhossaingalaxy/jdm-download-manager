@@ -25,7 +25,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "0.5.1",
+    [string]$Version = "0.6.1",
     [switch]$SkipBuild,
     [switch]$UseZigbuild,
     [string]$Target = "",          # default: native, or x86_64-pc-windows-gnu with -UseZigbuild
