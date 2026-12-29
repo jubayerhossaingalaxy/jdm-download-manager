@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" fill="none" role="img" aria-labelledby="title desc">
+  <title id="title">Stop All</title>
+  <desc id="desc">Stop All toolbar icon</desc>
+  <g stroke-linecap="round" stroke-linejoin="round"><path d="M15.8 24.2V14.1C15.8 10.2 22 10.2 22 14.1V23V10.7C22 6.8 28.2 6.8 28.2 10.7V22.7V14.2C28.2 10.4 34.4 10.4 34.4 14.2V24.1V18.6C34.4 14.8 40.5 14.8 40.5 18.6V29.2C40.5 37.2 35.7 41.4 28.4 41.4H24.1C20.1 41.4 16.8 39.5 14.8 36.2L9.6 27.8C7.4 24.3 12.2 20.7 15.1 24.2L18.4 28.4" stroke="#FFB45E" stroke-width="3.1"/></g>
+</svg>

@@ -38,7 +38,7 @@ use windows::Win32::UI::Controls::{
     LVCFMT_LEFT, LVCOLUMNW, LVITEMW, LVM_DELETEALLITEMS, LVM_GETNEXTITEM, LVM_INSERTCOLUMNW,
     LVM_INSERTITEMW, LVM_SETBKCOLOR, LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETITEMTEXTW,
     LVM_SETTEXTBKCOLOR, LVM_SETTEXTCOLOR, LVNI_SELECTED, LVS_EX_FULLROWSELECT, LVS_REPORT,
-    LVS_SHOWSELALWAYS, NMHDR, NM_DBLCLK, SB_SETBKCOLOR, SB_SETTEXTW,
+    LVS_SHOWSELALWAYS, NMHDR, NM_DBLCLK,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetKeyState, SetFocus, VK_CONTROL, VK_DELETE,
@@ -132,7 +132,6 @@ const TOOLBAR_H: i32 = 84;
 const ROW_H: i32 = 17; // measured reference row pitch
 const ID_CATEGORIES: usize = 201;
 const ID_TABLE: usize = 202;
-const ID_STATUS: usize = 203;
 const ID_URL_EDIT: usize = 301;
 const ID_URL_OK: usize = 302;
 const ID_URL_CANCEL: usize = 303;
@@ -239,7 +238,6 @@ impl AppState {
 static STATE: OnceLock<Arc<AppState>> = OnceLock::new();
 static MAIN_HWND_RAW: AtomicUsize = AtomicUsize::new(0);
 static TABLE_HWND_RAW: AtomicUsize = AtomicUsize::new(0);
-static STATUS_HWND_RAW: AtomicUsize = AtomicUsize::new(0);
 static CATEGORY_HWND_RAW: AtomicUsize = AtomicUsize::new(0);
 static BG_BRUSH_RAW: AtomicUsize = AtomicUsize::new(0);
 static EDIT_BRUSH_RAW: AtomicUsize = AtomicUsize::new(0);
@@ -273,10 +271,6 @@ pub(crate) fn MAIN_HWND() -> HWND {
 #[allow(non_snake_case)]
 fn TABLE_HWND() -> HWND {
     hwnd_of(&TABLE_HWND_RAW)
-}
-#[allow(non_snake_case)]
-fn STATUS_HWND() -> HWND {
-    hwnd_of(&STATUS_HWND_RAW)
 }
 #[allow(non_snake_case)]
 fn CATEGORY_HWND() -> HWND {
@@ -717,7 +711,7 @@ pub(crate) unsafe fn ctl_color(msg: u32, wparam: WPARAM, _lparam: LPARAM) -> LRE
 
 /// Apply the current palette to the main window and its controls.
 /// Honest scope: native toolbar buttons keep the Windows theme; the
-/// table, category list, status bar, title bar and dialogs recolour.
+/// table, category list, title bar and dialogs recolour.
 pub(crate) unsafe fn apply_theme() {
     let pal = palette();
     let dark = Palette::theme_is_dark(settings().theme);
@@ -759,12 +753,6 @@ pub(crate) unsafe fn apply_theme() {
             w!("Explorer")
         },
         PCWSTR::null(),
-    );
-    send_msg(
-        STATUS_HWND(),
-        SB_SETBKCOLOR,
-        None,
-        Some(LPARAM(Palette::colorref(pal.bg) as isize)),
     );
     // Dark check mark in the View menu (popup root is kept, the strip
     // itself is custom-drawn buttons).
@@ -1787,18 +1775,6 @@ unsafe fn on_create(hwnd: HWND) {
         );
     }
 
-    set_hwnd(
-        &STATUS_HWND_RAW,
-        create_child(
-            w!("msctls_statusbar32"),
-            "",
-            WINDOW_STYLE(0),
-            ID_STATUS,
-            hwnd,
-            hinstance,
-        ),
-    );
-    set_font(STATUS_HWND());
     apply_column_mask();
     SetTimer(hwnd, TIMER_ID, 500, None);
     if settings().show_tips {
@@ -1814,7 +1790,6 @@ unsafe fn layout(hwnd: HWND) {
     let _ = GetClientRect(hwnd, &mut rect);
     let (w, h) = (rect.right, rect.bottom);
     let toolbar_h = MENU_H + TOOLBAR_H;
-    let status_h = 24;
     // Wide enough for "Main download queue" fully (v0.6.1 truncated
     // it at 152px); header strip sits above the tree.
     let tree_w = if CATEGORIES_VISIBLE.load(Ordering::Relaxed) {
@@ -1844,7 +1819,7 @@ unsafe fn layout(hwnd: HWND) {
         btn_x += btn_w;
     }
     let body_y = toolbar_h;
-    let body_h = (h - toolbar_h - status_h).max(50);
+    let body_h = (h - toolbar_h).max(50);
     let cat_show = if tree_w > 0 { SW_SHOW } else { SW_HIDE };
     for raw in [&CATEGORIES_LABEL_RAW, &CATEGORIES_CLOSE_RAW] {
         let _ = ShowWindow(hwnd_of(raw), cat_show);
@@ -1884,18 +1859,13 @@ unsafe fn layout(hwnd: HWND) {
         body_h - 4,
         true,
     );
-    let _ = MoveWindow(STATUS_HWND(), 0, h - status_h, w, status_h, true);
 }
 
-unsafe fn set_status(text: &str) {
-    let t = wide(text);
-    send_msg(
-        STATUS_HWND(),
-        SB_SETTEXTW,
-        Some(WPARAM(0)),
-        Some(LPARAM(t.as_ptr() as isize)),
-    );
-}
+/// Owner removed the bottom status bar entirely (2026-12-29
+/// screenshot, red box): feedback text has nowhere to render, so
+/// this is intentionally a no-op and the table/tree extend to the
+/// bottom edge of the window.
+unsafe fn set_status(_text: &str) {}
 
 fn visible_items() -> Vec<DownloadItem> {
     let app = state();
@@ -2179,10 +2149,7 @@ unsafe fn refresh_table() {
         }
     }
     update_toolbar_state();
-    // Owner rejected count/total/speed/Ready status elements
-    // (2026-12-29); only the version stays.
     let _ = total_speed;
-    set_status(&format!("JDM v{}", jdm_core::VERSION));
 }
 
 /// Grey out toolbar buttons with nothing to act on, like the

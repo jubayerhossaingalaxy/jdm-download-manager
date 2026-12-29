@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" fill="none" role="img" aria-labelledby="title desc">
+  <title id="title">Resume</title>
+  <desc id="desc">Resume toolbar icon</desc>
+  <g stroke-linecap="round" stroke-linejoin="round"><circle cx="24" cy="24" r="17" stroke="#2388F5" stroke-width="3.2"/><path d="M24 13V33M16.5 25.5L24 33L31.5 25.5" stroke="#2388F5" stroke-width="3.2"/></g>
+</svg>

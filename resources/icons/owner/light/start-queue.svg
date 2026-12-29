@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" fill="none" role="img" aria-labelledby="title desc">
+  <title id="title">Start Queue</title>
+  <desc id="desc">Start Queue toolbar icon</desc>
+  <g stroke-linecap="round" stroke-linejoin="round"><path d="M12 7.5H31.5C33.4 7.5 35 9.1 35 11V31" stroke="#278CF2" stroke-width="3.0"/><path d="M8 14.5H28.5C30.4 14.5 32 16.1 32 18V40.5H11.5C9.6 40.5 8 38.9 8 37V14.5Z" stroke="#22B8D2" stroke-width="3.0"/><path d="M27.5 25L41 32.5L27.5 40V25Z" fill="#12B981" stroke="#12B981" stroke-width="1.8"/></g>
+</svg>

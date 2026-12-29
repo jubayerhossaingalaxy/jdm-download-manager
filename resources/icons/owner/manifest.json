@@ -1,0 +1,56 @@
+{
+  "name": "Toolbar Icon SVG Set",
+  "version": "1.0.0",
+  "canvas": "48x48",
+  "themes": [
+    "light",
+    "dark"
+  ],
+  "geometry": "Identical path geometry across light and dark themes; only colors differ.",
+  "icons": [
+    {
+      "file": "add-url.svg",
+      "label": "Add URL"
+    },
+    {
+      "file": "resume.svg",
+      "label": "Resume"
+    },
+    {
+      "file": "stop.svg",
+      "label": "Stop"
+    },
+    {
+      "file": "stop-all.svg",
+      "label": "Stop All"
+    },
+    {
+      "file": "delete.svg",
+      "label": "Delete"
+    },
+    {
+      "file": "delete-completed.svg",
+      "label": "Delete Completed"
+    },
+    {
+      "file": "options.svg",
+      "label": "Options"
+    },
+    {
+      "file": "scheduler.svg",
+      "label": "Scheduler"
+    },
+    {
+      "file": "start-queue.svg",
+      "label": "Start Queue"
+    },
+    {
+      "file": "stop-queue.svg",
+      "label": "Stop Queue"
+    },
+    {
+      "file": "tell-a-friend.svg",
+      "label": "Tell a Friend"
+    }
+  ]
+}
