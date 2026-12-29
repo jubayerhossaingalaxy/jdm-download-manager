@@ -42,8 +42,12 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::catalog::{self, GenericField};
+use crate::dialog_logic::{self, MoveDir, QueueDrainTracker, SortSpec, StatusFilter};
 use crate::engine_adapter::{Credentials, EngineAdapterOptions};
-use crate::props::{category_for_file, CategoryProperties, CATEGORY_NAMES as PROP_CATEGORIES};
+use crate::props::{
+    category_for_file, CategoryProperties, QueueCompleteAction, QueueProperties,
+    CATEGORY_NAMES as PROP_CATEGORIES,
+};
 use crate::settings::{Palette, SchedulerSettings, UiSettings};
 
 pub(crate) const ID_ADD: usize = 101;
@@ -66,6 +70,35 @@ pub(crate) const ID_CATEGORY_PROPS: usize = 117;
 pub(crate) const ID_PROPERTIES: usize = 118;
 pub(crate) const ID_CLEAR_COMPLETED: usize = 119;
 pub(crate) const ID_TIPS: usize = 120;
+// Phase 4 menu commands (catalog dialogs).
+pub(crate) const ID_ADD_ADVANCED: usize = 121;
+pub(crate) const ID_ADD_BATCH: usize = 122;
+pub(crate) const ID_IMPORT_LIST: usize = 123;
+pub(crate) const ID_EXPORT_IMPORT: usize = 124;
+pub(crate) const ID_MOVE_DOWNLOAD: usize = 125;
+pub(crate) const ID_CATEGORY_PICKER: usize = 126;
+pub(crate) const ID_START_LATER: usize = 127;
+pub(crate) const ID_SESSION_REFRESH: usize = 128;
+pub(crate) const ID_SEGMENT_DETAIL: usize = 129;
+pub(crate) const ID_SPEED_LIMIT: usize = 130;
+pub(crate) const ID_COMPLETE_ACTIONS: usize = 131;
+pub(crate) const ID_NEW_CATEGORY: usize = 132;
+pub(crate) const ID_RENAME_CATEGORY: usize = 133;
+pub(crate) const ID_NEW_QUEUE: usize = 134;
+pub(crate) const ID_QUEUE_ORDER: usize = 135;
+pub(crate) const ID_SITE_LOGINS: usize = 136;
+pub(crate) const ID_SOUNDS: usize = 137;
+pub(crate) const ID_LANGUAGE: usize = 138;
+pub(crate) const ID_HOTKEYS: usize = 139;
+pub(crate) const ID_CLIPBOARD_SETTINGS: usize = 140;
+pub(crate) const ID_VIDEO_SETTINGS: usize = 141;
+pub(crate) const ID_VIDEO_PANEL: usize = 142;
+pub(crate) const ID_SAVE_PATH: usize = 143;
+pub(crate) const ID_TIMED_LIMIT: usize = 144;
+pub(crate) const ID_COLUMN_CHOOSER: usize = 145;
+pub(crate) const ID_SEARCH: usize = 146;
+pub(crate) const ID_STATUS_FILTER: usize = 147;
+pub(crate) const ID_SORT_OPTIONS: usize = 148;
 const ID_CATEGORIES: usize = 201;
 const ID_TABLE: usize = 202;
 const ID_STATUS: usize = 203;
@@ -127,15 +160,55 @@ pub(crate) struct AppState {
     /// Downloads already prompted once, so a still-failing login
     /// (engine sends no Authorization yet) cannot loop dialogs.
     pub(crate) auth_prompted: Mutex<HashSet<i64>>,
+    // Phase 4 list state (#2-#5, #7, #8, #31, #87).
+    pub(crate) search_query: Mutex<String>,
+    pub(crate) status_filter: Mutex<StatusFilter>,
+    pub(crate) sort_spec: Mutex<SortSpec>,
+    pub(crate) custom_categories: Mutex<Vec<String>>,
+    pub(crate) queue_order: Mutex<Vec<i64>>,
+    pub(crate) column_mask: Mutex<Vec<bool>>,
+    pub(crate) scheduled_starts: Mutex<Vec<(i64, i64)>>,
+    /// Queue-drain detector for on-complete actions; fires once.
+    pub(crate) drain: Mutex<QueueDrainTracker>,
+    /// Last clipboard text seen, so a copied link prompts once.
+    pub(crate) last_clipboard: Mutex<String>,
 }
 impl AppState {
     fn refresh_items(&self) {
         if let Ok(store) = self.store.lock() {
-            if let Ok(list) = store.list_downloads() {
+            if let Ok(mut list) = store.list_downloads() {
+                // Phase 4 per-download overrides (Move #16, Category
+                // Picker #30, Session Refresh #34): the store has no
+                // update API for these fields, so the UI persists
+                // them as dl.<field>.<id> settings and overlays them
+                // on every refresh. Single-writer UI crate only.
+                for item in &mut list {
+                    if let Ok(Some(v)) = store.get_setting(&format!("dl.category.{}", item.id.0)) {
+                        if !v.trim().is_empty() {
+                            item.category = v;
+                        }
+                    }
+                    if let Ok(Some(v)) = store.get_setting(&format!("dl.folder.{}", item.id.0)) {
+                        if !v.trim().is_empty() {
+                            item.folder = v;
+                        }
+                    }
+                    if let Ok(Some(v)) = store.get_setting(&format!("dl.url.{}", item.id.0)) {
+                        if !v.trim().is_empty() {
+                            item.url = v;
+                        }
+                    }
+                }
                 if let Ok(mut items) = self.items.lock() {
                     *items = list;
                 }
             }
+        }
+    }
+
+    fn set_setting(&self, key: &str, value: &str) {
+        if let Ok(store) = self.store.lock() {
+            let _ = store.set_setting(key, value);
         }
     }
 }
@@ -365,6 +438,14 @@ pub fn run() -> Result<(), String> {
         let ui_settings = UiSettings::from_lookup(|k| store.get_setting(k).ok().flatten());
         let start_with_windows = ui_settings.start_with_windows;
         let scheduler = SchedulerSettings::from_lookup(|k| store.get_setting(k).ok().flatten());
+        // Phase 4 persisted list state, read before the store moves.
+        let saved = |key: &str| store.get_setting(key).ok().flatten().unwrap_or_default();
+        let (saved_custom, saved_order, saved_columns, saved_starts) = (
+            saved("cat.custom"),
+            saved("queue.order"),
+            saved("ui.columns"),
+            saved("dl.start_later"),
+        );
         let app = Arc::new(AppState {
             store: Mutex::new(store),
             items: Mutex::new(Vec::new()),
@@ -378,6 +459,15 @@ pub fn run() -> Result<(), String> {
             session_auth: Mutex::new(HashMap::new()),
             pending_auth: Mutex::new(VecDeque::new()),
             auth_prompted: Mutex::new(HashSet::new()),
+            search_query: Mutex::new(String::new()),
+            status_filter: Mutex::new(StatusFilter::All),
+            sort_spec: Mutex::new(SortSpec::default()),
+            custom_categories: Mutex::new(dialog_logic::parse_custom_categories(&saved_custom)),
+            queue_order: Mutex::new(dialog_logic::parse_id_list(&saved_order)),
+            column_mask: Mutex::new(dialog_logic::parse_column_mask(&saved_columns)),
+            scheduled_starts: Mutex::new(dialog_logic::parse_scheduled_starts(&saved_starts)),
+            drain: Mutex::new(QueueDrainTracker::new()),
+            last_clipboard: Mutex::new(CLIPBOARD_SEED.to_string()),
         });
         // Reconcile the HKCU Run entry with the saved toggle (the exe
         // may have moved since it was set). Best effort at startup.
@@ -665,6 +755,20 @@ unsafe fn build_menu() -> HMENU {
     let menu = CreateMenu().unwrap_or_default();
     let tasks = CreatePopupMenu().unwrap_or_default();
     let _ = AppendMenuW(tasks, MF_STRING, ID_ADD, w!("Add new download\tCtrl+N"));
+    let _ = AppendMenuW(
+        tasks,
+        MF_STRING,
+        ID_ADD_ADVANCED,
+        w!("Add download (advanced)..."),
+    );
+    let _ = AppendMenuW(tasks, MF_STRING, ID_ADD_BATCH, w!("Add batch download..."));
+    let _ = AppendMenuW(tasks, MF_STRING, ID_IMPORT_LIST, w!("Import URL list..."));
+    let _ = AppendMenuW(
+        tasks,
+        MF_STRING,
+        ID_EXPORT_IMPORT,
+        w!("Export / import list..."),
+    );
     let _ = AppendMenuW(tasks, MF_STRING, ID_PROGRESS, w!("Download progress"));
     let _ = AppendMenuW(tasks, MF_STRING, ID_RESUME, w!("Resume"));
     let _ = AppendMenuW(tasks, MF_STRING, ID_STOP, w!("Stop"));
@@ -673,6 +777,34 @@ unsafe fn build_menu() -> HMENU {
     let _ = AppendMenuW(tasks, MF_STRING, ID_DELETE, w!("Delete\tDel"));
     let _ = AppendMenuW(tasks, MF_STRING, ID_PROPERTIES, w!("Properties"));
     let _ = AppendMenuW(tasks, MF_STRING, ID_CLEAR_COMPLETED, w!("Clear completed"));
+    let _ = AppendMenuW(tasks, MF_SEPARATOR, 0, PCWSTR::null());
+    let _ = AppendMenuW(tasks, MF_STRING, ID_MOVE_DOWNLOAD, w!("Move download..."));
+    let _ = AppendMenuW(
+        tasks,
+        MF_STRING,
+        ID_CATEGORY_PICKER,
+        w!("Category picker..."),
+    );
+    let _ = AppendMenuW(tasks, MF_STRING, ID_START_LATER, w!("Start later..."));
+    let _ = AppendMenuW(
+        tasks,
+        MF_STRING,
+        ID_SESSION_REFRESH,
+        w!("Refresh session link..."),
+    );
+    let _ = AppendMenuW(
+        tasks,
+        MF_STRING,
+        ID_SEGMENT_DETAIL,
+        w!("Segment progress..."),
+    );
+    let _ = AppendMenuW(tasks, MF_STRING, ID_SPEED_LIMIT, w!("Speed limit..."));
+    let _ = AppendMenuW(
+        tasks,
+        MF_STRING,
+        ID_COMPLETE_ACTIONS,
+        w!("Complete actions..."),
+    );
     let _ = AppendMenuW(tasks, MF_SEPARATOR, 0, PCWSTR::null());
     let _ = AppendMenuW(tasks, MF_STRING, ID_EXIT, w!("Exit"));
     let _ = AppendMenuW(menu, MF_POPUP, tasks.0 as usize, w!("Tasks"));
@@ -687,11 +819,56 @@ unsafe fn build_menu() -> HMENU {
         ID_CATEGORY_PROPS,
         w!("Category Properties"),
     );
+    let _ = AppendMenuW(downloads, MF_STRING, ID_NEW_CATEGORY, w!("New category..."));
+    let _ = AppendMenuW(
+        downloads,
+        MF_STRING,
+        ID_RENAME_CATEGORY,
+        w!("Rename category..."),
+    );
+    let _ = AppendMenuW(downloads, MF_STRING, ID_NEW_QUEUE, w!("New queue..."));
+    let _ = AppendMenuW(downloads, MF_STRING, ID_QUEUE_ORDER, w!("Queue order..."));
+    let _ = AppendMenuW(downloads, MF_SEPARATOR, 0, PCWSTR::null());
+    let _ = AppendMenuW(downloads, MF_STRING, ID_SAVE_PATH, w!("Save path..."));
+    let _ = AppendMenuW(
+        downloads,
+        MF_STRING,
+        ID_TIMED_LIMIT,
+        w!("Timed speed limit..."),
+    );
+    let _ = AppendMenuW(downloads, MF_STRING, ID_SITE_LOGINS, w!("Site logins..."));
+    let _ = AppendMenuW(downloads, MF_STRING, ID_SOUNDS, w!("Sounds and events..."));
+    let _ = AppendMenuW(downloads, MF_STRING, ID_LANGUAGE, w!("Language..."));
+    let _ = AppendMenuW(downloads, MF_STRING, ID_HOTKEYS, w!("Hotkey settings..."));
+    let _ = AppendMenuW(
+        downloads,
+        MF_STRING,
+        ID_CLIPBOARD_SETTINGS,
+        w!("Clipboard monitoring..."),
+    );
+    let _ = AppendMenuW(
+        downloads,
+        MF_STRING,
+        ID_VIDEO_SETTINGS,
+        w!("Video capture settings..."),
+    );
+    let _ = AppendMenuW(
+        downloads,
+        MF_STRING,
+        ID_VIDEO_PANEL,
+        w!("Video download panel..."),
+    );
+    let _ = AppendMenuW(downloads, MF_SEPARATOR, 0, PCWSTR::null());
     let _ = AppendMenuW(downloads, MF_STRING, ID_OPTIONS, w!("Options"));
     let _ = AppendMenuW(menu, MF_POPUP, downloads.0 as usize, w!("Downloads"));
 
     let view = CreatePopupMenu().unwrap_or_default();
     let _ = AppendMenuW(view, MF_STRING, ID_DARK_MODE, w!("Dark Mode"));
+    let _ = AppendMenuW(view, MF_SEPARATOR, 0, PCWSTR::null());
+    let _ = AppendMenuW(view, MF_STRING, ID_SEARCH, w!("Search downloads..."));
+    let _ = AppendMenuW(view, MF_STRING, ID_STATUS_FILTER, w!("Status filter..."));
+    let _ = AppendMenuW(view, MF_STRING, ID_SORT_OPTIONS, w!("Sort options..."));
+    let _ = AppendMenuW(view, MF_STRING, ID_COLUMN_CHOOSER, w!("Column chooser..."));
     let _ = AppendMenuW(menu, MF_POPUP, view.0 as usize, w!("View"));
 
     let help = CreatePopupMenu().unwrap_or_default();
@@ -740,16 +917,7 @@ unsafe fn on_create(hwnd: HWND) {
         ),
     );
     set_font(CATEGORY_HWND());
-    for cat in CATEGORIES {
-        let t = wide(cat);
-        send_msg(
-            CATEGORY_HWND(),
-            LB_ADDSTRING,
-            None,
-            Some(LPARAM(t.as_ptr() as isize)),
-        );
-    }
-    send_msg(CATEGORY_HWND(), LB_SETCURSEL, Some(WPARAM(0)), None);
+    rebuild_category_list();
 
     set_hwnd(
         &TABLE_HWND_RAW,
@@ -800,6 +968,7 @@ unsafe fn on_create(hwnd: HWND) {
         ),
     );
     set_font(STATUS_HWND());
+    apply_column_mask();
     SetTimer(hwnd, TIMER_ID, 500, None);
     layout(hwnd);
     refresh_table();
@@ -850,8 +1019,20 @@ fn visible_items() -> Vec<DownloadItem> {
         .lock()
         .map(|f| f.clone())
         .unwrap_or_default();
+    let query = app
+        .search_query
+        .lock()
+        .map(|q| q.clone())
+        .unwrap_or_default();
+    let status = app.status_filter.lock().map(|f| *f).unwrap_or_default();
+    let sort = app.sort_spec.lock().map(|s| *s).unwrap_or_default();
+    let order = app
+        .queue_order
+        .lock()
+        .map(|o| o.clone())
+        .unwrap_or_default();
     let items = app.items.lock().map(|i| i.clone()).unwrap_or_default();
-    items
+    let mut items: Vec<DownloadItem> = items
         .into_iter()
         .filter(|it| match filter.as_str() {
             "All Downloads" => true,
@@ -859,7 +1040,86 @@ fn visible_items() -> Vec<DownloadItem> {
             "Finished" => it.status == DownloadStatus::Complete,
             other => it.category == other,
         })
-        .collect()
+        .filter(|it| status.matches(it.status))
+        .filter(|it| dialog_logic::matches_search(it, &query))
+        .collect();
+    dialog_logic::apply_queue_order(&mut items, &order);
+    dialog_logic::sort_items(&mut items, sort);
+    items
+}
+
+/// All downloads in manual queue order (Resume All / Scheduler start
+/// order, #87), regardless of the current list filter/sort.
+fn queue_ordered_items() -> Vec<DownloadItem> {
+    let app = state();
+    let order = app
+        .queue_order
+        .lock()
+        .map(|o| o.clone())
+        .unwrap_or_default();
+    let mut items = app.items.lock().map(|i| i.clone()).unwrap_or_default();
+    dialog_logic::apply_queue_order(&mut items, &order);
+    items
+}
+
+/// Built-in + custom category names (#7/#30).
+fn all_category_names() -> Vec<String> {
+    let mut names: Vec<String> = PROP_CATEGORIES.iter().map(|n| n.to_string()).collect();
+    if let Ok(customs) = state().custom_categories.lock() {
+        names.extend(customs.iter().cloned());
+    }
+    names
+}
+
+/// Left list entries: built-ins, then customs, then Unfinished/Finished.
+fn category_list_entries() -> Vec<String> {
+    let mut entries: Vec<String> = CATEGORIES[..7].iter().map(|n| n.to_string()).collect();
+    if let Ok(customs) = state().custom_categories.lock() {
+        entries.extend(customs.iter().cloned());
+    }
+    entries.push("Unfinished".into());
+    entries.push("Finished".into());
+    entries
+}
+
+unsafe fn rebuild_category_list() {
+    let entries = category_list_entries();
+    send_msg(CATEGORY_HWND(), LB_RESETCONTENT, None, None);
+    for cat in &entries {
+        let t = wide(cat);
+        send_msg(
+            CATEGORY_HWND(),
+            LB_ADDSTRING,
+            None,
+            Some(LPARAM(t.as_ptr() as isize)),
+        );
+    }
+    let filter = state()
+        .category_filter
+        .lock()
+        .map(|f| f.clone())
+        .unwrap_or_default();
+    let sel = entries.iter().position(|e| *e == filter).unwrap_or(0);
+    send_msg(CATEGORY_HWND(), LB_SETCURSEL, Some(WPARAM(sel)), None);
+}
+
+/// #2: hide columns by zero width, restore defaults for shown ones.
+unsafe fn apply_column_mask() {
+    use windows::Win32::UI::Controls::LVM_SETCOLUMNWIDTH;
+    let mask = state()
+        .column_mask
+        .lock()
+        .map(|m| m.clone())
+        .unwrap_or_default();
+    for (i, (_, width)) in COLUMNS.iter().enumerate() {
+        let visible = mask.get(i).copied().unwrap_or(true);
+        send_msg(
+            TABLE_HWND(),
+            LVM_SETCOLUMNWIDTH,
+            Some(WPARAM(i)),
+            Some(LPARAM(if visible { *width as isize } else { 0 })),
+        );
+    }
 }
 
 unsafe fn refresh_table() {
@@ -1034,7 +1294,20 @@ fn start_download(item: DownloadItem) {
         // adapter (crate::engine_adapter), converted into the
         // engine's DownloadOptions fields. Built before probing so
         // proxy/auth apply to the probe too.
-        let ui = settings();
+        let mut ui = settings();
+        // #89 timed speed limit: stricter cap inside its window,
+        // applied to downloads starting now.
+        {
+            let now = unsafe { GetLocalTime() };
+            ui.speed_limit_kbps = dialog_logic::effective_speed_limit_kbps(
+                ui.speed_limit_kbps,
+                ui.timed_limit_enabled,
+                ui.timed_limit_start,
+                ui.timed_limit_stop,
+                ui.timed_limit_kbps,
+                now.wHour * 60 + now.wMinute,
+            );
+        }
         let host = crate::grabber::host_of(&item.url).unwrap_or_default();
         let (auth, proxy_auth) = app
             .session_auth
@@ -1059,10 +1332,9 @@ fn start_download(item: DownloadItem) {
                         password: auth.as_ref().map(|c| c.password.clone()),
                     })
                 }
-                // None, or System (not resolvable in the UI yet;
-                // named in the status-bar warning above).
                 _ => None,
             },
+            use_system_proxy: matches!(adapter.proxy, crate::engine_adapter::ProxyConfig::System),
             username: adapter.auth.as_ref().map(|c| c.username.clone()),
             password: adapter.auth.as_ref().map(|c| c.password.clone()),
             speed_limit_bps: adapter.speed_limit_bps,
@@ -1163,8 +1435,8 @@ unsafe fn on_timer() {
     refresh_table();
     let app = state();
     let s = settings();
-    // Balloons on status transitions into Complete / Error.
-    if s.toast_on_complete || s.toast_on_error {
+    // Balloons + sounds (#71) on transitions into Complete / Error.
+    if s.toast_on_complete || s.toast_on_error || s.play_sounds {
         let live = app.live.lock().map(|l| l.clone()).unwrap_or_default();
         let names: HashMap<i64, String> = app
             .items
@@ -1181,13 +1453,34 @@ unsafe fn on_timer() {
                 let before = prev.get(id).cloned().unwrap_or_default();
                 if before != lp.status {
                     let name = names.get(id).cloned().unwrap_or_default();
-                    if lp.status == "Complete" && s.toast_on_complete && !before.is_empty() {
-                        tray_balloon("Download complete", &name, false);
-                    } else if lp.status.starts_with("Error")
-                        && s.toast_on_error
-                        && !before.is_empty()
-                    {
-                        tray_balloon("Download failed", &format!("{name}\n{}", lp.status), true);
+                    if lp.status == "Complete" && !before.is_empty() {
+                        if s.toast_on_complete {
+                            tray_balloon("Download complete", &name, false);
+                        }
+                        if dialog_logic::should_play_sound(
+                            s.play_sounds,
+                            s.sound_on_complete,
+                            s.sound_on_error,
+                            dialog_logic::SoundEvent::Complete,
+                        ) {
+                            play_event_sound(false);
+                        }
+                    } else if lp.status.starts_with("Error") && !before.is_empty() {
+                        if s.toast_on_error {
+                            tray_balloon(
+                                "Download failed",
+                                &format!("{name}\n{}", lp.status),
+                                true,
+                            );
+                        }
+                        if dialog_logic::should_play_sound(
+                            s.play_sounds,
+                            s.sound_on_complete,
+                            s.sound_on_error,
+                            dialog_logic::SoundEvent::Error,
+                        ) {
+                            play_event_sound(true);
+                        }
                     }
                     prev.insert(*id, lp.status.clone());
                 }
@@ -1202,8 +1495,9 @@ unsafe fn on_timer() {
         let active = sched.is_active(now.wDayOfWeek as u8, minute);
         let was = app.scheduler_was_active.lock().map(|w| *w).unwrap_or(false);
         if active && !was {
-            // Resume queued/paused/error downloads up to the limit.
-            let items = app.items.lock().map(|i| i.clone()).unwrap_or_default();
+            // Resume queued/paused/error downloads up to the limit,
+            // in manual queue order (#87).
+            let items = queue_ordered_items();
             let mut started = 0u32;
             for item in items {
                 if started >= sched.max_parallel {
@@ -1264,6 +1558,15 @@ unsafe fn on_timer() {
             }
         }
     }
+    // Phase 4 timer work. Skipped while a modal dialog is open (its
+    // message loop still dispatches WM_TIMER): the checks simply run
+    // on the next tick after it closes, so nothing is lost and
+    // dialogs never stack.
+    if !dialogs::generic_open() && !dialogs::countdown_open() {
+        check_scheduled_starts();
+        check_clipboard();
+        check_queue_drain();
+    }
 }
 
 /// Save folder for a category: Category Properties folder if set,
@@ -1301,6 +1604,45 @@ fn unique_file_name(folder: &Path, file_name: &str) -> String {
 /// (#29) and file-exists (#28) generic dialogs. Used by the Add
 /// dialog and the Site Grabber. Returns true when added.
 pub(crate) unsafe fn add_download_url(url: &str) -> bool {
+    add_download_with(url, &AddOptions::default())
+}
+
+/// Per-add choices (#20 advanced, #21 batch, #23 import). Defaults
+/// reproduce the plain Add dialog: auto category/folder, Options
+/// connections, start now, prompt on duplicate/file-exists.
+struct AddOptions {
+    folder: Option<String>,
+    category: Option<String>,
+    connections: u32, // 0 = Options default
+    description: String,
+    start_now: bool,
+    prompt: bool,
+}
+
+impl Default for AddOptions {
+    fn default() -> Self {
+        Self {
+            folder: None,
+            category: None,
+            connections: 0,
+            description: String::new(),
+            start_now: true,
+            prompt: true,
+        }
+    }
+}
+
+impl AddOptions {
+    fn queued() -> Self {
+        Self {
+            start_now: false,
+            prompt: false,
+            ..Default::default()
+        }
+    }
+}
+
+unsafe fn add_download_with(url: &str, opts: &AddOptions) -> bool {
     let url = url.trim();
     if url.is_empty() {
         return false;
@@ -1312,38 +1654,56 @@ pub(crate) unsafe fn add_download_url(url: &str) -> bool {
         .map(|items| items.iter().any(|i| i.url == url))
         .unwrap_or(false);
     if duplicate {
+        if !opts.prompt {
+            return false; // batch/import: skip duplicates quietly
+        }
         let answer = dialogs::show_generic(catalog::duplicate_url(url));
         if answer.button != Some(0) {
             return false;
         }
     }
     let mut file_name = jdm_core::file_name_from_url(url);
-    // Category from the user's (possibly edited) extension lists.
-    let cats: Vec<CategoryProperties> = PROP_CATEGORIES
-        .iter()
-        .map(|name| match app.store.lock() {
-            Ok(store) => {
-                CategoryProperties::from_lookup(name, |k| store.get_setting(k).ok().flatten())
-            }
-            Err(_) => CategoryProperties::defaults_for(name),
-        })
-        .collect();
-    let category = category_for_file(&file_name, &cats)
-        .unwrap_or("General")
-        .to_string();
-    let folder = download_dir_for(&category);
+    // Category from the user's (possibly edited) extension lists,
+    // unless #20 picked one explicitly.
+    let category = match &opts.category {
+        Some(category) => category.clone(),
+        None => {
+            let cats: Vec<CategoryProperties> = PROP_CATEGORIES
+                .iter()
+                .map(|name| match app.store.lock() {
+                    Ok(store) => CategoryProperties::from_lookup(name, |k| {
+                        store.get_setting(k).ok().flatten()
+                    }),
+                    Err(_) => CategoryProperties::defaults_for(name),
+                })
+                .collect();
+            category_for_file(&file_name, &cats)
+                .unwrap_or("General")
+                .to_string()
+        }
+    };
+    let folder = match &opts.folder {
+        Some(folder) => PathBuf::from(folder),
+        None => download_dir_for(&category),
+    };
+    let _ = std::fs::create_dir_all(&folder);
     let dest = folder.join(&file_name);
     if dest.exists() {
-        let answer = dialogs::show_generic(catalog::file_exists(&file_name));
-        match answer.button {
-            Some(0) => {
-                // Overwrite: remove the old file and its resume state.
-                let _ = std::fs::remove_file(&dest);
-                let _ = std::fs::remove_file(jdm_engine::state_path_for(&dest));
+        if !opts.prompt {
+            // Batch/import never overwrites: rename automatically.
+            file_name = unique_file_name(&folder, &file_name);
+        } else {
+            let answer = dialogs::show_generic(catalog::file_exists(&file_name));
+            match answer.button {
+                Some(0) => {
+                    // Overwrite: remove the old file and its resume state.
+                    let _ = std::fs::remove_file(&dest);
+                    let _ = std::fs::remove_file(jdm_engine::state_path_for(&dest));
+                }
+                Some(1) => file_name = unique_file_name(&folder, &file_name),
+                Some(2) => {} // Resume: keep file + state, engine continues
+                _ => return false,
             }
-            Some(1) => file_name = unique_file_name(&folder, &file_name),
-            Some(2) => {} // Resume: keep file + state, engine continues
-            _ => return false,
         }
     }
     let mut item = DownloadItem::new(
@@ -1352,7 +1712,12 @@ pub(crate) unsafe fn add_download_url(url: &str) -> bool {
         folder.to_string_lossy().into_owned(),
     );
     item.category = category;
-    item.connections = settings().connections;
+    item.connections = if opts.connections == 0 {
+        settings().connections
+    } else {
+        opts.connections.clamp(1, 32)
+    };
+    item.description = opts.description.clone();
     if let Ok(store) = app.store.lock() {
         if let Ok(new_id) = store.insert_download(&item) {
             item.id = new_id;
@@ -1360,7 +1725,9 @@ pub(crate) unsafe fn add_download_url(url: &str) -> bool {
     }
     app.refresh_items();
     if item.id.0 > 0 {
-        start_download(item);
+        if opts.start_now {
+            start_download(item);
+        }
         refresh_table();
         true
     } else {
@@ -1460,6 +1827,1240 @@ unsafe extern "system" fn add_url_proc(
     }
 }
 
+// ---------------------------------------------------------------------
+// Phase 4 dialog handlers (catalog #2-#5, #7, #8, #11, #16, #20-#24,
+// #27, #30, #31, #34, #36, #37, #41, #50, #68, #71, #74-#77, #87,
+// #89, #91) + queue on-complete execution. Pure decisions live in
+// crate::dialog_logic; these only bind Win32 + store + engine.
+// ---------------------------------------------------------------------
+
+unsafe fn play_event_sound(error: bool) {
+    // MessageBeep: system sound, no audio file needed (#71).
+    let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(if error {
+        MB_ICONHAND
+    } else {
+        MB_ICONASTERISK
+    });
+}
+
+fn update_settings(edit: impl FnOnce(&mut UiSettings)) {
+    let mut s = settings();
+    edit(&mut s);
+    let _ = save_ui_settings(s.sanitized());
+}
+
+fn parse_yes_no(text: &str) -> Option<bool> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "yes" | "y" | "on" | "true" | "1" => Some(true),
+        "no" | "n" | "off" | "false" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+unsafe fn selected_item_or_message(hwnd: HWND, title: &str) -> Option<DownloadItem> {
+    match selected_download_id().and_then(download_snapshot) {
+        Some((item, _)) => Some(item),
+        None => {
+            message(hwnd, title, "Select a download first.");
+            None
+        }
+    }
+}
+
+fn is_running(id: i64) -> bool {
+    state()
+        .live
+        .lock()
+        .map(|live| {
+            live.get(&id)
+                .map(|l| l.status == "Downloading" || l.status == "Probing")
+                .unwrap_or(false)
+        })
+        .unwrap_or(false)
+}
+
+unsafe fn dlg_column_chooser(hwnd: HWND) {
+    let app = state();
+    let current = app
+        .column_mask
+        .lock()
+        .map(|m| dialog_logic::column_visibility_text(&m))
+        .unwrap_or_default();
+    let answer = dialogs::show_generic(catalog::column_chooser(&current));
+    let mask = match answer.button {
+        Some(0) => match dialog_logic::parse_column_visibility(
+            answer
+                .fields
+                .first()
+                .map(|s| s.as_str())
+                .unwrap_or_default(),
+        ) {
+            Ok(mask) => mask,
+            Err(e) => {
+                message(hwnd, "Column Chooser", &e);
+                return;
+            }
+        },
+        Some(1) => vec![true; dialog_logic::COLUMN_NAMES.len()],
+        _ => return,
+    };
+    app.set_setting("ui.columns", &dialog_logic::serialize_column_mask(&mask));
+    if let Ok(mut slot) = app.column_mask.lock() {
+        *slot = mask;
+    }
+    apply_column_mask();
+}
+
+unsafe fn dlg_search(hwnd: HWND) {
+    let app = state();
+    let current = app
+        .search_query
+        .lock()
+        .map(|q| q.clone())
+        .unwrap_or_default();
+    let answer = dialogs::show_generic(catalog::search_downloads(&current));
+    match answer.button {
+        Some(0) => {
+            if let Ok(mut slot) = app.search_query.lock() {
+                *slot = answer.fields.first().cloned().unwrap_or_default();
+            }
+        }
+        Some(1) => {
+            if let Ok(mut slot) = app.search_query.lock() {
+                slot.clear();
+            }
+        }
+        _ => return,
+    }
+    let _ = hwnd;
+    refresh_table();
+}
+
+unsafe fn dlg_status_filter(hwnd: HWND) {
+    let app = state();
+    let current = app
+        .status_filter
+        .lock()
+        .map(|f| f.label())
+        .unwrap_or_else(|_| "All".into());
+    let answer = dialogs::show_generic(catalog::status_filter(&current));
+    let filter = match answer.button {
+        Some(0) => match dialog_logic::parse_status_filter(
+            answer
+                .fields
+                .first()
+                .map(|s| s.as_str())
+                .unwrap_or_default(),
+        ) {
+            Ok(f) => f,
+            Err(e) => {
+                message(hwnd, "Status Filter", &e);
+                return;
+            }
+        },
+        Some(1) => StatusFilter::All,
+        _ => return,
+    };
+    if let Ok(mut slot) = app.status_filter.lock() {
+        *slot = filter;
+    }
+    refresh_table();
+}
+
+unsafe fn dlg_sort_options(hwnd: HWND) {
+    let app = state();
+    let (key, dir) = app
+        .sort_spec
+        .lock()
+        .map(|s| s.label())
+        .unwrap_or_else(|_| ("queue".into(), "asc".into()));
+    let answer = dialogs::show_generic(catalog::sort_options(&key, &dir));
+    if answer.button != Some(0) {
+        return;
+    }
+    match dialog_logic::parse_sort_spec(
+        answer
+            .fields
+            .first()
+            .map(|s| s.as_str())
+            .unwrap_or_default(),
+        answer.fields.get(1).map(|s| s.as_str()).unwrap_or_default(),
+    ) {
+        Ok(spec) => {
+            if let Ok(mut slot) = app.sort_spec.lock() {
+                *slot = spec;
+            }
+            refresh_table();
+        }
+        Err(e) => message(hwnd, "Sort Options", &e),
+    }
+}
+
+unsafe fn dlg_new_category(hwnd: HWND) {
+    let app = state();
+    let answer = dialogs::show_generic(catalog::new_category());
+    if answer.button != Some(0) {
+        return;
+    }
+    let name = match dialog_logic::validate_category_name(
+        answer
+            .fields
+            .first()
+            .map(|s| s.as_str())
+            .unwrap_or_default(),
+        &all_category_names(),
+    ) {
+        Ok(name) => name,
+        Err(e) => {
+            message(hwnd, "New Category", &e);
+            return;
+        }
+    };
+    if let Ok(mut customs) = app.custom_categories.lock() {
+        customs.push(name.clone());
+        app.set_setting(
+            "cat.custom",
+            &dialog_logic::serialize_custom_categories(&customs),
+        );
+    }
+    rebuild_category_list();
+    set_status(&format!("Category \"{name}\" created"));
+}
+
+unsafe fn dlg_rename_category(hwnd: HWND) {
+    let app = state();
+    let customs = app
+        .custom_categories
+        .lock()
+        .map(|c| c.clone())
+        .unwrap_or_default();
+    let filter = app
+        .category_filter
+        .lock()
+        .map(|f| f.clone())
+        .unwrap_or_default();
+    let current = if customs.iter().any(|c| c == &filter) {
+        filter.clone()
+    } else {
+        customs.first().cloned().unwrap_or_default()
+    };
+    let answer = dialogs::show_generic(catalog::rename_category(&current, &customs));
+    if answer.button != Some(0) {
+        return;
+    }
+    let old = answer.fields.first().cloned().unwrap_or_default();
+    let new_text = answer.fields.get(1).cloned().unwrap_or_default();
+    match dialog_logic::rename_custom_category(&customs, &old, &new_text) {
+        Ok(renamed) => {
+            let new_name = renamed
+                .iter()
+                .find(|n| !customs.contains(n))
+                .cloned()
+                .unwrap_or_else(|| new_text.trim().to_string());
+            // Downloads filed under the old name follow the rename.
+            let items = app.items.lock().map(|i| i.clone()).unwrap_or_default();
+            for item in items
+                .iter()
+                .filter(|i| i.category.eq_ignore_ascii_case(&old))
+            {
+                app.set_setting(&format!("dl.category.{}", item.id.0), &new_name);
+            }
+            if let Ok(mut slot) = app.custom_categories.lock() {
+                *slot = renamed.clone();
+            }
+            app.set_setting(
+                "cat.custom",
+                &dialog_logic::serialize_custom_categories(&renamed),
+            );
+            if filter.eq_ignore_ascii_case(&old) {
+                if let Ok(mut slot) = app.category_filter.lock() {
+                    *slot = new_name.clone();
+                }
+            }
+            app.refresh_items();
+            rebuild_category_list();
+            refresh_table();
+            set_status(&format!("Category renamed to \"{new_name}\""));
+        }
+        Err(e) => message(hwnd, "Rename Category", &e),
+    }
+}
+
+unsafe fn dlg_new_queue() {
+    let answer = dialogs::show_generic(catalog::new_queue());
+    if answer.button == Some(0) {
+        dialogs::show_queue_properties();
+    }
+}
+
+unsafe fn dlg_move_download(hwnd: HWND) {
+    let Some(item) = selected_item_or_message(hwnd, "Move Download") else {
+        return;
+    };
+    if is_running(item.id.0) {
+        message(
+            hwnd,
+            "Move Download",
+            "Stop this download first, then move it. Resume will continue it from the new folder.",
+        );
+        return;
+    }
+    let answer = dialogs::show_generic(catalog::move_download(&item.file_name, &item.folder));
+    if answer.button != Some(0) {
+        return;
+    }
+    let folder = match dialog_logic::validate_folder_path(
+        answer
+            .fields
+            .first()
+            .map(|s| s.as_str())
+            .unwrap_or_default(),
+    ) {
+        Ok(folder) => folder,
+        Err(e) => {
+            message(hwnd, "Move Download", &e);
+            return;
+        }
+    };
+    let dest_dir = PathBuf::from(&folder);
+    if let Err(e) = std::fs::create_dir_all(&dest_dir) {
+        message(
+            hwnd,
+            "Move Download",
+            &format!("Could not create folder {folder}:\n{e}"),
+        );
+        return;
+    }
+    let from = PathBuf::from(&item.folder).join(&item.file_name);
+    let to = dest_dir.join(&item.file_name);
+    if from != to {
+        if to.exists() {
+            message(
+                hwnd,
+                "Move Download",
+                &format!("\"{}\" already exists in {folder}.", item.file_name),
+            );
+            return;
+        }
+        if from.exists() {
+            // rename first (same drive), copy+delete across drives.
+            if std::fs::rename(&from, &to).is_err() {
+                match std::fs::copy(&from, &to) {
+                    Ok(_) => {
+                        let _ = std::fs::remove_file(&from);
+                    }
+                    Err(e) => {
+                        message(
+                            hwnd,
+                            "Move Download",
+                            &format!("Moving the file failed:\n{e}"),
+                        );
+                        return;
+                    }
+                }
+            }
+            // Resume state travels with the file.
+            let state_from = jdm_engine::state_path_for(&from);
+            if state_from.exists() {
+                let state_to = jdm_engine::state_path_for(&to);
+                if std::fs::rename(&state_from, &state_to).is_err()
+                    && std::fs::copy(&state_from, &state_to).is_ok()
+                {
+                    let _ = std::fs::remove_file(&state_from);
+                }
+            }
+        }
+    }
+    let app = state();
+    app.set_setting(&format!("dl.folder.{}", item.id.0), &folder);
+    app.refresh_items();
+    refresh_table();
+    set_status(&format!("Moved {} to {folder}", item.file_name));
+}
+
+unsafe fn dlg_add_advanced(hwnd: HWND) {
+    let answer = dialogs::show_generic(catalog::add_download_advanced());
+    let start_now = match answer.button {
+        Some(0) => true,
+        Some(1) => false,
+        _ => return,
+    };
+    let field = |i: usize| answer.fields.get(i).cloned().unwrap_or_default();
+    let (url, folder, connections) =
+        match dialog_logic::validate_add_advanced(&field(0), &field(1), &field(3)) {
+            Ok(v) => v,
+            Err(e) => {
+                message(hwnd, "Add Download (Advanced)", &e);
+                return;
+            }
+        };
+    let category = if field(2).trim().is_empty() {
+        None
+    } else {
+        match dialog_logic::resolve_category_name(&field(2), &all_category_names()) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                message(hwnd, "Add Download (Advanced)", &e);
+                return;
+            }
+        }
+    };
+    if let Some(folder) = &folder {
+        if let Err(e) = std::fs::create_dir_all(folder) {
+            message(
+                hwnd,
+                "Add Download (Advanced)",
+                &format!("Could not create folder {folder}:\n{e}"),
+            );
+            return;
+        }
+    }
+    let added = add_download_with(
+        &url,
+        &AddOptions {
+            folder,
+            category,
+            connections,
+            description: field(4).trim().to_string(),
+            start_now,
+            prompt: true,
+        },
+    );
+    if added && !start_now {
+        set_status("Added to queue (not started)");
+    }
+}
+
+unsafe fn dlg_add_batch(hwnd: HWND) {
+    let answer = dialogs::show_generic(catalog::batch_pattern());
+    if answer.button != Some(0) {
+        return;
+    }
+    let urls = match dialog_logic::expand_batch_pattern(
+        answer
+            .fields
+            .first()
+            .map(|s| s.as_str())
+            .unwrap_or_default(),
+    ) {
+        Ok(urls) => urls,
+        Err(e) => {
+            message(hwnd, "Batch Download", &e);
+            return;
+        }
+    };
+    // #22 preview before anything is added.
+    let preview = dialogs::show_generic(catalog::batch_preview(&urls));
+    let start_now = match preview.button {
+        Some(0) => true,
+        Some(1) => false,
+        _ => return,
+    };
+    let opts = AddOptions {
+        start_now,
+        prompt: false,
+        ..Default::default()
+    };
+    let added = urls
+        .iter()
+        .filter(|url| add_download_with(url, &opts))
+        .count();
+    message(
+        hwnd,
+        "Batch Download",
+        &format!(
+            "Added {added} of {} address(es){}.",
+            urls.len(),
+            if added < urls.len() {
+                " (duplicates were skipped)"
+            } else {
+                ""
+            }
+        ),
+    );
+}
+
+/// Read + parse a URL-list file and queue its addresses (#23/#24).
+unsafe fn import_url_list_file(hwnd: HWND, path: &str) {
+    let text = match std::fs::read_to_string(path.trim().trim_matches('"')) {
+        Ok(text) => text,
+        Err(e) => {
+            message(
+                hwnd,
+                "Import URL List",
+                &format!("Could not read {path}:\n{e}"),
+            );
+            return;
+        }
+    };
+    let (urls, skipped) = dialog_logic::parse_url_list(&text);
+    if urls.is_empty() {
+        message(
+            hwnd,
+            "Import URL List",
+            "No download addresses found in that file (one http/https/ftp address per line).",
+        );
+        return;
+    }
+    let opts = AddOptions::queued();
+    let added = urls
+        .iter()
+        .filter(|url| add_download_with(url, &opts))
+        .count();
+    message(
+        hwnd,
+        "Import URL List",
+        &format!(
+            "Imported {added} of {} address(es) into the queue{}.{}",
+            urls.len(),
+            if added < urls.len() {
+                " (duplicates skipped)"
+            } else {
+                ""
+            },
+            if skipped.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "\n{} line(s) were not addresses and were skipped.",
+                    skipped.len()
+                )
+            }
+        ),
+    );
+}
+
+unsafe fn dlg_import_list(hwnd: HWND) {
+    let answer = dialogs::show_generic(catalog::import_url_list());
+    if answer.button == Some(0) {
+        import_url_list_file(
+            hwnd,
+            answer
+                .fields
+                .first()
+                .map(|s| s.as_str())
+                .unwrap_or_default(),
+        );
+    }
+}
+
+unsafe fn dlg_export_import(hwnd: HWND) {
+    let answer = dialogs::show_generic(catalog::import_export_selection());
+    let path = answer
+        .fields
+        .first()
+        .map(|s| s.trim().trim_matches('"').to_string())
+        .unwrap_or_default();
+    match answer.button {
+        Some(0) => {
+            if path.is_empty() {
+                message(hwnd, "Export List", "Type the file path to export to.");
+                return;
+            }
+            let urls: Vec<String> = visible_items().iter().map(|i| i.url.clone()).collect();
+            match std::fs::write(&path, dialog_logic::serialize_url_list(&urls)) {
+                Ok(()) => message(
+                    hwnd,
+                    "Export List",
+                    &format!("Exported {} address(es) to {path}.", urls.len()),
+                ),
+                Err(e) => message(hwnd, "Export List", &format!("Writing {path} failed:\n{e}")),
+            }
+        }
+        Some(1) => import_url_list_file(hwnd, &path),
+        _ => {}
+    }
+}
+
+unsafe fn dlg_save_path(hwnd: HWND) {
+    let current = settings().download_folder;
+    let answer = dialogs::show_generic(catalog::save_path_picker(&current));
+    match answer.button {
+        Some(0) => {
+            let folder = match dialog_logic::validate_folder_path(
+                answer
+                    .fields
+                    .first()
+                    .map(|s| s.as_str())
+                    .unwrap_or_default(),
+            ) {
+                Ok(folder) => folder,
+                Err(e) => {
+                    message(hwnd, "Save Path", &e);
+                    return;
+                }
+            };
+            if let Err(e) = std::fs::create_dir_all(&folder) {
+                message(
+                    hwnd,
+                    "Save Path",
+                    &format!("Could not create folder {folder}:\n{e}"),
+                );
+                return;
+            }
+            update_settings(|s| s.download_folder = folder.clone());
+            set_status(&format!("Default save folder: {folder}"));
+        }
+        Some(1) => {
+            update_settings(|s| s.download_folder = String::new());
+            set_status("Default save folder: Downloads\\JDM");
+        }
+        _ => {}
+    }
+}
+
+unsafe fn dlg_category_picker(hwnd: HWND) {
+    let Some(item) = selected_item_or_message(hwnd, "Category Picker") else {
+        return;
+    };
+    let available = all_category_names();
+    let answer = dialogs::show_generic(catalog::category_picker(
+        &item.file_name,
+        &item.category,
+        &available,
+    ));
+    if answer.button != Some(0) {
+        return;
+    }
+    match dialog_logic::resolve_category_name(
+        answer
+            .fields
+            .first()
+            .map(|s| s.as_str())
+            .unwrap_or_default(),
+        &available,
+    ) {
+        Ok(category) => {
+            let app = state();
+            app.set_setting(&format!("dl.category.{}", item.id.0), &category);
+            app.refresh_items();
+            refresh_table();
+            set_status(&format!("{} filed under {category}", item.file_name));
+        }
+        Err(e) => message(hwnd, "Category Picker", &e),
+    }
+}
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+unsafe fn dlg_start_later(hwnd: HWND) {
+    let Some(item) = selected_item_or_message(hwnd, "Start Later") else {
+        return;
+    };
+    if item.status == DownloadStatus::Complete {
+        message(hwnd, "Start Later", "This download is already complete.");
+        return;
+    }
+    let answer = dialogs::show_generic(catalog::start_later(&item.file_name));
+    if answer.button != Some(0) {
+        return;
+    }
+    let now = GetLocalTime();
+    let at = match dialog_logic::parse_start_later(
+        answer
+            .fields
+            .first()
+            .map(|s| s.as_str())
+            .unwrap_or_default(),
+        now_unix(),
+        now.wHour * 60 + now.wMinute,
+    ) {
+        Ok(at) => at,
+        Err(e) => {
+            message(hwnd, "Start Later", &e);
+            return;
+        }
+    };
+    let app = state();
+    if let Ok(mut starts) = app.scheduled_starts.lock() {
+        starts.retain(|(id, _)| *id != item.id.0);
+        starts.push((item.id.0, at));
+        app.set_setting(
+            "dl.start_later",
+            &dialog_logic::serialize_scheduled_starts(&starts),
+        );
+    }
+    let minutes = ((at - now_unix()) / 60).max(1);
+    set_status(&format!(
+        "{} will start in about {minutes} minute(s)",
+        item.file_name
+    ));
+}
+
+unsafe fn dlg_session_refresh(hwnd: HWND) {
+    let Some(item) = selected_item_or_message(hwnd, "Refresh Session Link") else {
+        return;
+    };
+    if is_running(item.id.0) {
+        message(
+            hwnd,
+            "Refresh Session Link",
+            "Stop this download first, then paste the fresh link.",
+        );
+        return;
+    }
+    let answer = dialogs::show_generic(catalog::session_refresh(&item.file_name, &item.url));
+    if answer.button != Some(0) {
+        return;
+    }
+    let new_url = answer
+        .fields
+        .first()
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    match dialog_logic::validate_session_refresh(&item.url, &new_url) {
+        Ok(warning) => {
+            let app = state();
+            app.set_setting(&format!("dl.url.{}", item.id.0), &new_url);
+            app.refresh_items();
+            if let Some(warning) = warning {
+                message(hwnd, "Refresh Session Link", &warning);
+            }
+            resume_download(item.id.0);
+            set_status(&format!("Resuming {} from the fresh link", item.file_name));
+        }
+        Err(e) => message(hwnd, "Refresh Session Link", &e),
+    }
+}
+
+unsafe fn dlg_segment_detail(hwnd: HWND) {
+    let Some(item) = selected_item_or_message(hwnd, "Segment Progress") else {
+        return;
+    };
+    let (_, live) = download_snapshot(item.id.0).unwrap_or((item.clone(), None));
+    let downloaded = live
+        .as_ref()
+        .map(|l| l.downloaded)
+        .unwrap_or(item.downloaded);
+    let total = live.as_ref().and_then(|l| l.total).or(item.size);
+    let lines: Vec<String> = dialog_logic::segment_estimates(total, downloaded, item.connections)
+        .iter()
+        .enumerate()
+        .map(|(i, (done, seg_total))| {
+            format!(
+                "Connection {}: {} of {}",
+                i + 1,
+                format_size(*done),
+                seg_total
+                    .map(format_size)
+                    .unwrap_or_else(|| "unknown".into())
+            )
+        })
+        .collect();
+    dialogs::show_generic(catalog::segment_detail(&item.file_name, &lines));
+}
+
+unsafe fn dlg_speed_limit(hwnd: HWND) {
+    let answer = dialogs::show_generic(catalog::progress_speed_limit(settings().speed_limit_kbps));
+    let kbps = match answer.button {
+        Some(0) => match dialog_logic::parse_speed_limit_kbps(
+            answer
+                .fields
+                .first()
+                .map(|s| s.as_str())
+                .unwrap_or_default(),
+        ) {
+            Ok(v) => v,
+            Err(e) => {
+                message(hwnd, "Speed Limit", &e);
+                return;
+            }
+        },
+        Some(1) => 0,
+        _ => return,
+    };
+    update_settings(|s| s.speed_limit_kbps = kbps);
+    set_status(&if kbps == 0 {
+        "Speed limit: unlimited".to_string()
+    } else {
+        format!("Speed limit: {kbps} KB/s for downloads started now")
+    });
+}
+
+unsafe fn dlg_complete_actions(hwnd: HWND) {
+    let Some(item) = selected_item_or_message(hwnd, "Complete Actions") else {
+        return;
+    };
+    let answer = dialogs::show_generic(catalog::complete_actions(&item.file_name));
+    match answer.button {
+        Some(0) | Some(1) => {
+            use windows::Win32::UI::Shell::ShellExecuteW;
+            let target = if answer.button == Some(0) {
+                PathBuf::from(&item.folder)
+                    .join(&item.file_name)
+                    .to_string_lossy()
+                    .into_owned()
+            } else {
+                item.folder.clone()
+            };
+            let target_w = wide(&target);
+            ShellExecuteW(
+                hwnd,
+                w!("open"),
+                PCWSTR(target_w.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+        Some(2) => {
+            let app = state();
+            if let Ok(store) = app.store.lock() {
+                let _ = store.delete_download(item.id);
+            }
+            app.refresh_items();
+            refresh_table();
+        }
+        _ => {}
+    }
+}
+
+unsafe fn dlg_site_logins() {
+    let app = state();
+    let mut logins: Vec<(String, String)> = app
+        .session_auth
+        .lock()
+        .map(|map| {
+            map.iter()
+                .map(|(host, cred)| (host.clone(), cred.username.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    logins.sort();
+    let answer = dialogs::show_generic(catalog::site_logins(&dialog_logic::format_site_logins(
+        &logins,
+    )));
+    if answer.button == Some(0) {
+        if let Ok(mut map) = app.session_auth.lock() {
+            map.clear();
+        }
+        set_status("Session logins cleared");
+    }
+}
+
+unsafe fn dlg_sounds(hwnd: HWND) {
+    loop {
+        let s = settings();
+        let answer = dialogs::show_generic(catalog::sounds_and_events(
+            s.play_sounds,
+            s.sound_on_complete,
+            s.sound_on_error,
+        ));
+        match answer.button {
+            Some(0) | Some(1) => {
+                let on_complete = parse_yes_no(
+                    answer
+                        .fields
+                        .first()
+                        .map(|f| f.as_str())
+                        .unwrap_or_default(),
+                );
+                let on_error =
+                    parse_yes_no(answer.fields.get(1).map(|f| f.as_str()).unwrap_or_default());
+                if on_complete.is_none() || on_error.is_none() {
+                    message(
+                        hwnd,
+                        "Sounds and Events",
+                        "Per-event choices must be yes or no.",
+                    );
+                    continue;
+                }
+                let master = answer.button == Some(0);
+                update_settings(|s| {
+                    s.play_sounds = master;
+                    s.sound_on_complete = on_complete.unwrap_or(true);
+                    s.sound_on_error = on_error.unwrap_or(true);
+                });
+                set_status(if master { "Sounds on" } else { "Sounds off" });
+                return;
+            }
+            Some(2) => play_event_sound(false),
+            _ => return,
+        }
+    }
+}
+
+unsafe fn dlg_language() {
+    let answer = dialogs::show_generic(catalog::language_selection(&settings().language));
+    let language = match answer.button {
+        Some(0) => "English",
+        Some(1) => "বাংলা",
+        _ => return,
+    };
+    update_settings(|s| s.language = language.to_string());
+    set_status(&format!(
+        "Language: {language} (translation arrives with the language pack)"
+    ));
+}
+
+unsafe fn dlg_hotkeys(hwnd: HWND) {
+    let s = settings();
+    let answer = dialogs::show_generic(catalog::hotkey_settings(&s.hotkey_add, s.hotkey_delete));
+    if answer.button != Some(0) {
+        return;
+    }
+    let letter = match dialog_logic::parse_hotkey_letter(
+        answer
+            .fields
+            .first()
+            .map(|f| f.as_str())
+            .unwrap_or_default(),
+    ) {
+        Ok(letter) => letter,
+        Err(e) => {
+            message(hwnd, "Hotkey Settings", &e);
+            return;
+        }
+    };
+    let delete = match parse_yes_no(answer.fields.get(1).map(|f| f.as_str()).unwrap_or_default()) {
+        Some(v) => v,
+        None => {
+            message(
+                hwnd,
+                "Hotkey Settings",
+                "Delete key choice must be yes or no.",
+            );
+            return;
+        }
+    };
+    update_settings(|s| {
+        s.hotkey_add = letter.to_string();
+        s.hotkey_delete = delete;
+    });
+    set_status(&format!("Add-download hotkey: Ctrl+{letter}"));
+}
+
+unsafe fn dlg_clipboard_settings() {
+    let answer = dialogs::show_generic(catalog::clipboard_settings(settings().capture_clipboard));
+    let watching = match answer.button {
+        Some(0) => true,
+        Some(1) => false,
+        _ => return,
+    };
+    update_settings(|s| s.capture_clipboard = watching);
+    // Do not prompt for whatever is already on the clipboard.
+    if let Ok(mut last) = state().last_clipboard.lock() {
+        *last = CLIPBOARD_SEED.to_string();
+    }
+    set_status(if watching {
+        "Clipboard watching on"
+    } else {
+        "Clipboard watching off"
+    });
+}
+
+unsafe fn dlg_video_settings(hwnd: HWND) {
+    let s = settings();
+    let answer = dialogs::show_generic(catalog::video_capture_settings(
+        s.video_capture,
+        s.video_min_mb,
+        &s.video_formats,
+    ));
+    if answer.button != Some(0) {
+        return;
+    }
+    let enabled = parse_yes_no(
+        answer
+            .fields
+            .first()
+            .map(|f| f.as_str())
+            .unwrap_or_default(),
+    );
+    let min_mb = answer
+        .fields
+        .get(1)
+        .and_then(|f| f.trim().parse::<u32>().ok());
+    if enabled.is_none() || min_mb.is_none() {
+        message(
+            hwnd,
+            "Video Capture Settings",
+            "Enabled must be yes or no, and min size must be a number of MB.",
+        );
+        return;
+    }
+    let formats = dialog_logic::normalize_video_formats(
+        answer.fields.get(2).map(|f| f.as_str()).unwrap_or_default(),
+    );
+    update_settings(|s| {
+        s.video_capture = enabled.unwrap_or(true);
+        s.video_min_mb = min_mb.unwrap_or(1);
+        if !formats.is_empty() {
+            s.video_formats = formats;
+        }
+    });
+    set_status("Video capture settings saved");
+}
+
+unsafe fn dlg_video_panel(hwnd: HWND) {
+    let answer = dialogs::show_generic(catalog::video_download_panel());
+    if answer.button == Some(0) {
+        dlg_video_settings(hwnd);
+    }
+}
+
+unsafe fn dlg_queue_order(hwnd: HWND) {
+    let Some(item) = selected_item_or_message(hwnd, "Queue Order") else {
+        return;
+    };
+    loop {
+        let ordered = queue_ordered_items();
+        let total = ordered.len();
+        let position = ordered
+            .iter()
+            .position(|i| i.id.0 == item.id.0)
+            .unwrap_or(0);
+        let answer = dialogs::show_generic(catalog::queue_order(&item.file_name, position, total));
+        let dir = match answer.button {
+            Some(0) => MoveDir::Up,
+            Some(1) => MoveDir::Down,
+            _ => return,
+        };
+        let app = state();
+        let all_ids: Vec<i64> = ordered.iter().map(|i| i.id.0).collect();
+        let current = app
+            .queue_order
+            .lock()
+            .map(|o| o.clone())
+            .unwrap_or_default();
+        let moved = dialog_logic::move_in_order(&current, &all_ids, item.id.0, dir);
+        app.set_setting("queue.order", &dialog_logic::serialize_id_list(&moved));
+        if let Ok(mut slot) = app.queue_order.lock() {
+            *slot = moved;
+        }
+        refresh_table();
+    }
+}
+
+unsafe fn dlg_timed_limit(hwnd: HWND) {
+    let s = settings();
+    let answer = dialogs::show_generic(catalog::timed_speed_limit(
+        s.timed_limit_enabled,
+        &crate::settings::format_time_hhmm(s.timed_limit_start),
+        &crate::settings::format_time_hhmm(s.timed_limit_stop),
+        s.timed_limit_kbps,
+    ));
+    if answer.button != Some(0) {
+        return;
+    }
+    let field = |i: usize| answer.fields.get(i).cloned().unwrap_or_default();
+    let enabled = parse_yes_no(&field(0));
+    let start = crate::settings::parse_time_hhmm(&field(1));
+    let stop = crate::settings::parse_time_hhmm(&field(2));
+    let kbps = dialog_logic::parse_speed_limit_kbps(&field(3)).ok();
+    if enabled.is_none() || start.is_none() || stop.is_none() || kbps.is_none() {
+        message(
+            hwnd,
+            "Timed Speed Limit",
+            "Enabled must be yes or no, times must look like 23:00, and the limit must be KB/s.",
+        );
+        return;
+    }
+    update_settings(|s| {
+        s.timed_limit_enabled = enabled.unwrap_or(false);
+        s.timed_limit_start = start.unwrap_or(0);
+        s.timed_limit_stop = stop.unwrap_or(0);
+        s.timed_limit_kbps = kbps.unwrap_or(0);
+    });
+    set_status("Timed speed limit saved");
+}
+
+// --- Timer extras: start-later, clipboard watcher, queue drain ----
+
+const CLIPBOARD_SEED: &str = "\u{0}jdm-clipboard-seed";
+
+unsafe fn check_scheduled_starts() {
+    let app = state();
+    let starts = app
+        .scheduled_starts
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    if starts.is_empty() {
+        return;
+    }
+    let items = app.items.lock().map(|i| i.clone()).unwrap_or_default();
+    let startable: Vec<i64> = items
+        .iter()
+        .filter(|i| i.status != DownloadStatus::Complete && !is_running(i.id.0))
+        .map(|i| i.id.0)
+        .collect();
+    let due = dialog_logic::due_scheduled_starts(&starts, now_unix(), &startable);
+    // Drop entries that are due but no longer startable (complete /
+    // deleted), keep future ones.
+    let now = now_unix();
+    let remaining: Vec<(i64, i64)> = starts
+        .iter()
+        .copied()
+        .filter(|(id, at)| *at > now && items.iter().any(|i| i.id.0 == *id))
+        .collect();
+    if remaining.len() != starts.len() {
+        app.set_setting(
+            "dl.start_later",
+            &dialog_logic::serialize_scheduled_starts(&remaining),
+        );
+        if let Ok(mut slot) = app.scheduled_starts.lock() {
+            *slot = remaining;
+        }
+    }
+    for id in due {
+        resume_download(id);
+    }
+}
+
+unsafe fn read_clipboard_text() -> Option<String> {
+    use windows::Win32::Foundation::HGLOBAL;
+    use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    const CF_UNICODETEXT: u32 = 13;
+    if OpenClipboard(MAIN_HWND()).is_err() {
+        return None;
+    }
+    let text = (|| {
+        let handle = GetClipboardData(CF_UNICODETEXT).ok()?;
+        let global = HGLOBAL(handle.0);
+        let ptr = GlobalLock(global) as *const u16;
+        if ptr.is_null() {
+            return None;
+        }
+        let bytes = GlobalSize(global);
+        let units = bytes / 2;
+        let slice = std::slice::from_raw_parts(ptr, units);
+        let end = slice.iter().position(|u| *u == 0).unwrap_or(units);
+        let text = String::from_utf16_lossy(&slice[..end]);
+        let _ = GlobalUnlock(global);
+        // The clipboard owns the handle; it must not be freed here.
+        Some(text)
+    })();
+    let _ = CloseClipboard();
+    text
+}
+
+unsafe fn check_clipboard() {
+    if !settings().capture_clipboard {
+        return;
+    }
+    let Some(text) = read_clipboard_text() else {
+        return;
+    };
+    let app = state();
+    let mut last = match app.last_clipboard.lock() {
+        Ok(last) => last,
+        Err(_) => return,
+    };
+    if *last == CLIPBOARD_SEED {
+        *last = text; // seed only; never prompt for old clipboard content
+        return;
+    }
+    if *last == text {
+        return;
+    }
+    *last = text.clone();
+    drop(last);
+    let Some(url) = dialog_logic::extract_clipboard_url(&text) else {
+        return;
+    };
+    let already = app
+        .items
+        .lock()
+        .map(|items| items.iter().any(|i| i.url == url))
+        .unwrap_or(false);
+    if already {
+        return;
+    }
+    // #25 prompt; nothing downloads without the user's click.
+    let answer = dialogs::show_generic(catalog::clipboard_detected(&url));
+    if answer.button == Some(0) {
+        add_download_url(&url);
+    }
+}
+
+/// Queue on-complete execution. Called from the timer; the pure
+/// tracker decides the single firing tick (queue drained, once).
+unsafe fn check_queue_drain() {
+    let app = state();
+    let items = app.items.lock().map(|i| i.clone()).unwrap_or_default();
+    let live = app.live.lock().map(|l| l.clone()).unwrap_or_default();
+    let snap = dialog_logic::queue_snapshot(
+        items
+            .iter()
+            .map(|i| (i.status, live.get(&i.id.0).map(|l| l.status.as_str()))),
+    );
+    let fired = app
+        .drain
+        .lock()
+        .map(|mut tracker| tracker.observe(snap))
+        .unwrap_or(false);
+    if !fired {
+        return;
+    }
+    let sched = scheduler_settings();
+    let queue = match app.store.lock() {
+        Ok(store) => QueueProperties::from_lookup(|k| store.get_setting(k).ok().flatten(), &sched),
+        Err(_) => QueueProperties::from_lookup(|_| None, &sched),
+    };
+    let action = dialog_logic::resolve_queue_action(queue.on_complete, sched.shutdown_after_queue);
+    let s = settings();
+    if s.toast_on_complete {
+        tray_balloon(
+            "Queue finished",
+            "All queued downloads are complete.",
+            false,
+        );
+    }
+    if dialog_logic::should_play_sound(
+        s.play_sounds,
+        s.sound_on_complete,
+        s.sound_on_error,
+        dialog_logic::SoundEvent::QueueFinished,
+    ) {
+        play_event_sound(false);
+    }
+    match action {
+        QueueCompleteAction::Nothing => {
+            set_status("Queue finished");
+        }
+        QueueCompleteAction::RunProgram => {
+            // #86 launch, #50 result dialog.
+            let (ok, detail) = match dialogs::run_program(&queue.run_program) {
+                Ok(detail) => (true, detail),
+                Err(detail) => (false, detail),
+            };
+            dialogs::show_generic(catalog::post_process_result(
+                "Run program when the queue finishes",
+                ok,
+                &detail,
+            ));
+        }
+        QueueCompleteAction::ExitJdm => {
+            set_status("Queue finished — exiting JDM");
+            tray_remove();
+            let _ = DestroyWindow(MAIN_HWND());
+        }
+        QueueCompleteAction::ShutdownPc => {
+            // #51 cancellable countdown first, never silent.
+            if dialogs::show_shutdown_countdown(30) {
+                if let Err(e) = dialogs::shutdown_pc() {
+                    message(
+                        MAIN_HWND(),
+                        "Shutdown",
+                        &format!("The PC could not be shut down:\n{e}"),
+                    );
+                }
+            } else {
+                set_status("Queue finished — shutdown cancelled");
+                if s.toast_on_complete {
+                    tray_balloon("Shutdown cancelled", "The PC will stay on.", false);
+                }
+            }
+        }
+    }
+}
+
 unsafe fn on_command(hwnd: HWND, id: usize) {
     let app = state();
     match id {
@@ -1487,7 +3088,7 @@ unsafe fn on_command(hwnd: HWND, id: usize) {
             }
         }
         ID_RESUME_ALL => {
-            let items = app.items.lock().map(|i| i.clone()).unwrap_or_default();
+            let items = queue_ordered_items();
             for item in items {
                 if item.status != DownloadStatus::Complete
                     && item.status != DownloadStatus::Downloading
@@ -1613,6 +3214,34 @@ unsafe fn on_command(hwnd: HWND, id: usize) {
                 message(hwnd, "Download Properties", "Select a download first.");
             }
         }
+        ID_ADD_ADVANCED => dlg_add_advanced(hwnd),
+        ID_ADD_BATCH => dlg_add_batch(hwnd),
+        ID_IMPORT_LIST => dlg_import_list(hwnd),
+        ID_EXPORT_IMPORT => dlg_export_import(hwnd),
+        ID_MOVE_DOWNLOAD => dlg_move_download(hwnd),
+        ID_CATEGORY_PICKER => dlg_category_picker(hwnd),
+        ID_START_LATER => dlg_start_later(hwnd),
+        ID_SESSION_REFRESH => dlg_session_refresh(hwnd),
+        ID_SEGMENT_DETAIL => dlg_segment_detail(hwnd),
+        ID_SPEED_LIMIT => dlg_speed_limit(hwnd),
+        ID_COMPLETE_ACTIONS => dlg_complete_actions(hwnd),
+        ID_NEW_CATEGORY => dlg_new_category(hwnd),
+        ID_RENAME_CATEGORY => dlg_rename_category(hwnd),
+        ID_NEW_QUEUE => dlg_new_queue(),
+        ID_QUEUE_ORDER => dlg_queue_order(hwnd),
+        ID_SITE_LOGINS => dlg_site_logins(),
+        ID_SOUNDS => dlg_sounds(hwnd),
+        ID_LANGUAGE => dlg_language(),
+        ID_HOTKEYS => dlg_hotkeys(hwnd),
+        ID_CLIPBOARD_SETTINGS => dlg_clipboard_settings(),
+        ID_VIDEO_SETTINGS => dlg_video_settings(hwnd),
+        ID_VIDEO_PANEL => dlg_video_panel(hwnd),
+        ID_SAVE_PATH => dlg_save_path(hwnd),
+        ID_TIMED_LIMIT => dlg_timed_limit(hwnd),
+        ID_COLUMN_CHOOSER => dlg_column_chooser(hwnd),
+        ID_SEARCH => dlg_search(hwnd),
+        ID_STATUS_FILTER => dlg_status_filter(hwnd),
+        ID_SORT_OPTIONS => dlg_sort_options(hwnd),
         ID_QUEUE_PROPS => dialogs::show_queue_properties(),
         ID_CATEGORY_PROPS => {
             let filter = app
@@ -1639,7 +3268,8 @@ unsafe fn on_command(hwnd: HWND, id: usize) {
         ID_CATEGORIES => {
             let sel = send_msg(CATEGORY_HWND(), LB_GETCURSEL, None, None).0;
             if sel >= 0 {
-                if let Some(cat) = CATEGORIES.get(sel as usize) {
+                let entries = category_list_entries();
+                if let Some(cat) = entries.get(sel as usize) {
                     if let Ok(mut filter) = app.category_filter.lock() {
                         *filter = cat.to_string();
                     }
@@ -1706,13 +3336,16 @@ unsafe extern "system" fn wnd_proc(
             ctl_color(msg, wparam, lparam)
         }
         WM_KEYDOWN => {
-            // Ctrl+N = Add, Delete = Delete selected
+            // Ctrl+<letter> = Add (#75, default Ctrl+N),
+            // Delete = Delete selected (if enabled in #75).
+            let s = settings();
             let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
-            if ctrl && wparam.0 == 'N' as usize {
+            let add_key = s.hotkey_add.chars().next().unwrap_or('N') as usize;
+            if ctrl && wparam.0 == add_key {
                 add_url_dialog(hwnd);
                 return LRESULT(0);
             }
-            if wparam.0 == VK_DELETE.0 as usize {
+            if s.hotkey_delete && wparam.0 == VK_DELETE.0 as usize {
                 on_command(hwnd, ID_DELETE);
                 return LRESULT(0);
             }

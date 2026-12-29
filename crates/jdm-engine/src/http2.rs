@@ -1118,3 +1118,376 @@ mod tests {
         assert!(dec.decode(&[0x40, 0x05, b'a']).is_err());
     }
 }
+
+#[cfg(test)]
+mod tests_cov {
+    use super::*;
+    use std::io::Cursor;
+
+    /// In-memory duplex stream: scripted server frames in, client
+    /// frames captured for assertion.
+    struct Mock {
+        read: Cursor<Vec<u8>>,
+        written: Vec<u8>,
+    }
+    impl Read for Mock {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.read.read(buf)
+        }
+    }
+    impl Write for Mock {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.written.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn frame(ty: u8, flags: u8, stream_id: u32, payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        encode_frame(&mut out, ty, flags, stream_id, payload);
+        out
+    }
+    fn head_block(status: &str) -> Vec<u8> {
+        encode_headers(&[
+            (":status".into(), status.into()),
+            ("content-length".into(), "5".into()),
+        ])
+    }
+    fn mock(server_frames: Vec<u8>) -> Mock {
+        Mock {
+            read: Cursor::new(server_frames),
+            written: Vec::new(),
+        }
+    }
+    fn do_request(server: Vec<u8>) -> Result<H2Response<Mock>> {
+        request(mock(server), "GET", "https", "example.com", "/f", &[])
+    }
+    /// Frames the client wrote after the 24-byte preface.
+    fn client_frames(written: &[u8]) -> Vec<Frame> {
+        assert!(written.starts_with(PREFACE));
+        let mut cur = Cursor::new(written[PREFACE.len()..].to_vec());
+        let mut out = Vec::new();
+        while let Some(f) = read_frame(&mut cur).unwrap() {
+            out.push(f);
+        }
+        out
+    }
+
+    #[test]
+    fn request_settings_ping_1xx_then_final_and_body() {
+        let mut server = Vec::new();
+        server.extend(frame(FRAME_SETTINGS, 0, 0, &[0, 3, 0, 0, 0, 100]));
+        server.extend(frame(FRAME_PING, 0, 0, b"12345678"));
+        server.extend(frame(
+            FRAME_HEADERS,
+            FLAG_END_HEADERS,
+            1,
+            &head_block("103"),
+        ));
+        server.extend(frame(
+            FRAME_HEADERS,
+            FLAG_END_HEADERS,
+            1,
+            &head_block("200"),
+        ));
+        server.extend(frame(FRAME_DATA, 0, 1, b"hel"));
+        server.extend(frame(FRAME_DATA, FLAG_END_STREAM, 1, b"lo"));
+        let (status, headers, mut body) = do_request(server).unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(headers, vec![("content-length".into(), "5".into())]);
+        let mut data = Vec::new();
+        body.read_to_end(&mut data).unwrap();
+        assert_eq!(data, b"hello");
+        // Client sent SETTINGS, WINDOW_UPDATE, HEADERS, SETTINGS-ACK,
+        // PING-ACK (echoing payload).
+        let frames = client_frames(&body.stream.written);
+        let types: Vec<u8> = frames.iter().map(|f| f.ty).collect();
+        assert_eq!(
+            types,
+            vec![
+                FRAME_SETTINGS,
+                FRAME_WINDOW_UPDATE,
+                FRAME_HEADERS,
+                FRAME_SETTINGS,
+                FRAME_PING
+            ]
+        );
+        assert_eq!(frames[3].flags & FLAG_ACK, FLAG_ACK);
+        assert_eq!(frames[4].flags & FLAG_ACK, FLAG_ACK);
+        assert_eq!(frames[4].payload, b"12345678");
+        // Reading past end stays at EOF.
+        assert_eq!(body.read(&mut [0u8; 4]).unwrap(), 0);
+    }
+
+    #[test]
+    fn request_continuation_and_padded_priority_headers() {
+        // Header block split across HEADERS + CONTINUATION.
+        let block = head_block("206");
+        let (a, b) = block.split_at(3);
+        let mut server = frame(FRAME_HEADERS, 0, 1, a);
+        server.extend(frame(FRAME_CONTINUATION, FLAG_END_HEADERS, 1, b));
+        server.extend(frame(FRAME_DATA, FLAG_END_STREAM, 1, b"x"));
+        let (status, _, mut body) = do_request(server).unwrap();
+        assert_eq!(status, 206);
+        let mut data = Vec::new();
+        body.read_to_end(&mut data).unwrap();
+        assert_eq!(data, b"x");
+
+        // PADDED + PRIORITY HEADERS with END_STREAM: empty body.
+        let mut payload = vec![2u8]; // pad length
+        payload.extend_from_slice(&[0, 0, 0, 1, 15]); // priority fields
+        payload.extend_from_slice(&head_block("204"));
+        payload.extend_from_slice(&[0, 0]); // padding
+        let server = frame(
+            FRAME_HEADERS,
+            FLAG_PADDED | FLAG_PRIORITY | FLAG_END_HEADERS | FLAG_END_STREAM,
+            1,
+            &payload,
+        );
+        let (status, _, mut body) = do_request(server).unwrap();
+        assert_eq!(status, 204);
+        assert_eq!(body.read(&mut [0u8; 4]).unwrap(), 0);
+    }
+
+    #[test]
+    fn request_error_paths() {
+        // Clean EOF before any frame.
+        assert!(do_request(Vec::new()).is_err());
+        // DATA / GOAWAY / RST_STREAM before response headers.
+        for ty in [FRAME_DATA, FRAME_GOAWAY, FRAME_RST_STREAM] {
+            let server = frame(ty, 0, 1, &[0, 0, 0, 8]);
+            assert!(do_request(server).is_err(), "frame type {ty}");
+        }
+        // HEADERS without :status, and with unparseable :status.
+        let block = encode_headers(&[("x-a".into(), "1".into())]);
+        assert!(do_request(frame(FRAME_HEADERS, FLAG_END_HEADERS, 1, &block)).is_err());
+        assert!(do_request(frame(
+            FRAME_HEADERS,
+            FLAG_END_HEADERS,
+            1,
+            &head_block("abc")
+        ))
+        .is_err());
+        // Non-CONTINUATION inside a header block; EOF inside one.
+        let mut server = frame(FRAME_HEADERS, 0, 1, &head_block("200")[..2]);
+        server.extend(frame(FRAME_PING, 0, 0, b"12345678"));
+        assert!(do_request(server).is_err());
+        let server = frame(FRAME_HEADERS, 0, 1, &head_block("200")[..2]);
+        assert!(do_request(server).is_err());
+        // Unknown frame types before headers are ignored.
+        let mut server = frame(0x2f, 0, 0, b"junk");
+        server.extend(frame(
+            FRAME_HEADERS,
+            FLAG_END_HEADERS | FLAG_END_STREAM,
+            1,
+            &head_block("200"),
+        ));
+        assert_eq!(do_request(server).unwrap().0, 200);
+    }
+
+    #[test]
+    fn body_control_frames_and_errors() {
+        // PING-ACK / short PING / SETTINGS-ACK get no reply; PUSH_PROMISE
+        // is refused with RST_STREAM; WINDOW_UPDATE/unknown ignored;
+        // trailers end the stream.
+        let mut server = frame(FRAME_HEADERS, FLAG_END_HEADERS, 1, &head_block("200"));
+        server.extend(frame(FRAME_SETTINGS, FLAG_ACK, 0, &[]));
+        server.extend(frame(FRAME_PING, FLAG_ACK, 0, b"12345678"));
+        server.extend(frame(FRAME_PING, 0, 0, b"short"));
+        server.extend(frame(FRAME_WINDOW_UPDATE, 0, 1, &100u32.to_be_bytes()));
+        server.extend(frame(0x2f, 0, 0, b"junk"));
+        server.extend(frame(
+            FRAME_PUSH_PROMISE,
+            FLAG_END_HEADERS,
+            1,
+            &2u32.to_be_bytes(),
+        ));
+        server.extend(frame(FRAME_PUSH_PROMISE, 0, 1, &[0])); // too short: no RST
+        server.extend(frame(FRAME_DATA, 0, 1, b"ab"));
+        server.extend(frame(FRAME_DATA, 0, 1, b"")); // empty DATA: keep going
+        let trailers = encode_headers(&[("x-checksum".into(), "ff".into())]);
+        server.extend(frame(
+            FRAME_HEADERS,
+            FLAG_END_HEADERS | FLAG_END_STREAM,
+            1,
+            &trailers,
+        ));
+        let (_, _, mut body) = do_request(server).unwrap();
+        let mut data = Vec::new();
+        body.read_to_end(&mut data).unwrap();
+        assert_eq!(data, b"ab");
+        let frames = client_frames(&body.stream.written);
+        let rsts: Vec<&Frame> = frames.iter().filter(|f| f.ty == FRAME_RST_STREAM).collect();
+        assert_eq!(rsts.len(), 1);
+        assert_eq!(rsts[0].stream_id, 2);
+        assert_eq!(rsts[0].payload, 7u32.to_be_bytes());
+        assert_eq!(frames.iter().filter(|f| f.ty == FRAME_PING).count(), 0);
+        assert_eq!(frames.iter().filter(|f| f.ty == FRAME_SETTINGS).count(), 1);
+
+        // Trailers without END_STREAM, then GOAWAY ends the body.
+        let mut server = frame(FRAME_HEADERS, FLAG_END_HEADERS, 1, &head_block("200"));
+        server.extend(frame(FRAME_DATA, 0, 1, b"z"));
+        server.extend(frame(FRAME_HEADERS, FLAG_END_HEADERS, 1, &trailers));
+        server.extend(frame(FRAME_GOAWAY, 0, 0, &[0, 0, 0, 1, 0, 0, 0, 0]));
+        let (_, _, mut body) = do_request(server).unwrap();
+        let mut data = Vec::new();
+        body.read_to_end(&mut data).unwrap();
+        assert_eq!(data, b"z");
+
+        // RST_STREAM mid-body is an I/O error carrying the code.
+        let mut server = frame(FRAME_HEADERS, FLAG_END_HEADERS, 1, &head_block("200"));
+        server.extend(frame(FRAME_RST_STREAM, 0, 1, &8u32.to_be_bytes()));
+        let (_, _, mut body) = do_request(server).unwrap();
+        let err = body.read(&mut [0u8; 4]).unwrap_err();
+        assert!(err.to_string().contains("code 8"), "{err}");
+        // Short RST payload reports code 0.
+        let mut server = frame(FRAME_HEADERS, FLAG_END_HEADERS, 1, &head_block("200"));
+        server.extend(frame(FRAME_RST_STREAM, 0, 1, &[1]));
+        let (_, _, mut body) = do_request(server).unwrap();
+        assert!(body
+            .read(&mut [0u8; 4])
+            .unwrap_err()
+            .to_string()
+            .contains("code 0"));
+
+        // Clean EOF mid-body ends reads; truncated frame errors.
+        let server = frame(FRAME_HEADERS, FLAG_END_HEADERS, 1, &head_block("200"));
+        let (_, _, mut body) = do_request(server).unwrap();
+        assert_eq!(body.read(&mut [0u8; 4]).unwrap(), 0);
+        let mut server = frame(FRAME_HEADERS, FLAG_END_HEADERS, 1, &head_block("200"));
+        server.extend_from_slice(&frame(FRAME_DATA, 0, 1, b"hello")[..11]);
+        let (_, _, mut body) = do_request(server).unwrap();
+        assert!(body.read(&mut [0u8; 4]).is_err());
+    }
+
+    #[test]
+    fn body_padded_data_and_flow_control_credit() {
+        // Padded DATA strips padding; bad padding errors.
+        let mut server = frame(FRAME_HEADERS, FLAG_END_HEADERS, 1, &head_block("200"));
+        server.extend(frame(
+            FRAME_DATA,
+            FLAG_PADDED | FLAG_END_STREAM,
+            1,
+            &[3, b'a', b'b', 0, 0, 0],
+        ));
+        let (_, _, mut body) = do_request(server).unwrap();
+        let mut data = Vec::new();
+        body.read_to_end(&mut data).unwrap();
+        assert_eq!(data, b"ab");
+        for payload in [vec![], vec![9, b'a']] {
+            let mut server = frame(FRAME_HEADERS, FLAG_END_HEADERS, 1, &head_block("200"));
+            server.extend(frame(FRAME_DATA, FLAG_PADDED, 1, &payload));
+            let (_, _, mut body) = do_request(server).unwrap();
+            assert!(body.read(&mut [0u8; 4]).is_err(), "{payload:?}");
+        }
+
+        // >=64KiB of DATA credits both windows back.
+        let big = vec![7u8; 70_000];
+        let mut server = frame(FRAME_HEADERS, FLAG_END_HEADERS, 1, &head_block("200"));
+        server.extend(frame(FRAME_DATA, 0, 1, &big));
+        server.extend(frame(FRAME_DATA, FLAG_END_STREAM, 1, b""));
+        let (_, _, mut body) = do_request(server).unwrap();
+        let mut data = Vec::new();
+        body.read_to_end(&mut data).unwrap();
+        assert_eq!(data, big);
+        let frames = client_frames(&body.stream.written);
+        let updates: Vec<&Frame> = frames
+            .iter()
+            .filter(|f| f.ty == FRAME_WINDOW_UPDATE)
+            .collect();
+        // Initial connection-window raise + stream & connection credit.
+        assert_eq!(updates.len(), 3);
+        assert_eq!(updates[1].stream_id, 0);
+        assert_eq!(updates[2].stream_id, 1);
+        assert_eq!(updates[1].payload, 70_000u32.to_be_bytes());
+    }
+
+    #[test]
+    fn frame_and_fragment_error_paths() {
+        // Partial frame header then EOF.
+        assert!(read_frame(&mut Cursor::new(vec![0, 0, 5])).is_err());
+        // Oversized payload length refused before allocating/reading it.
+        let head = vec![0xff, 0xff, 0xff, FRAME_DATA, 0, 0, 0, 0, 1];
+        assert!(read_frame(&mut Cursor::new(head.clone())).is_err());
+        // Non-EOF I/O error propagates as Io, not protocol.
+        struct Fail;
+        impl Read for Fail {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "x"))
+            }
+        }
+        assert!(matches!(read_frame(&mut Fail), Err(EngineError::Io(_))));
+        // header_block_fragment padding/priority truncation.
+        let f = |flags, payload: &[u8]| Frame {
+            ty: FRAME_HEADERS,
+            flags,
+            stream_id: 1,
+            payload: payload.to_vec(),
+        };
+        assert!(header_block_fragment(&f(FLAG_PADDED, &[])).is_err());
+        assert!(header_block_fragment(&f(FLAG_PADDED, &[9, 1])).is_err());
+        assert!(header_block_fragment(&f(FLAG_PRIORITY, &[1, 2])).is_err());
+        assert_eq!(
+            header_block_fragment(&f(FLAG_PADDED, &[1, 9, 8, 0])).unwrap(),
+            vec![9, 8]
+        );
+        // data_payload direct edges.
+        let d = |flags, payload: &[u8]| Frame {
+            ty: FRAME_DATA,
+            flags,
+            stream_id: 1,
+            payload: payload.to_vec(),
+        };
+        assert!(data_payload(&d(FLAG_PADDED, &[])).is_err());
+        assert!(data_payload(&d(FLAG_PADDED, &[5, 1])).is_err());
+        assert_eq!(data_payload(&d(0, b"raw")).unwrap(), b"raw");
+    }
+
+    #[test]
+    fn hpack_error_and_literal_forms() {
+        let mut dec = HpackDecoder::new();
+        assert!(dec.decode(&[]).unwrap().is_empty());
+        assert!(dec.decode(&[0x80]).is_err()); // index 0
+                                               // Table-size update beyond the cap.
+        let mut block = Vec::new();
+        encode_integer(&mut block, 5, 0x20, (1 << 20) + 1);
+        assert!(dec.decode(&block).is_err());
+        // Integer with endless continuation bytes.
+        let mut block = vec![0xff];
+        block.extend(std::iter::repeat_n(0x80, 12));
+        block.push(0x01);
+        assert!(dec.decode(&block).is_err());
+        // Literal without indexing / never indexed, indexed name (:method).
+        for prefix in [0x02u8, 0x12] {
+            let mut dec = HpackDecoder::new();
+            let h = dec.decode(&[prefix, 0x03, b'P', b'U', b'T']).unwrap();
+            assert_eq!(h, vec![(":method".into(), "PUT".into())]);
+        }
+        // Literal with incremental indexing, indexed name; then dynamic hit.
+        let mut dec = HpackDecoder::new();
+        let h = dec.decode(&[0x42, 0x04, b'P', b'O', b'S', b'T']).unwrap();
+        assert_eq!(h, vec![(":method".into(), "POST".into())]);
+        assert_eq!(dec.decode(&[0xbe]).unwrap(), h);
+        // Oversize entry is returned but not stored.
+        let mut dec = HpackDecoder::new();
+        let mut block = vec![0x40, 0x01, b'k'];
+        encode_integer(&mut block, 7, 0, 5000);
+        block.extend(std::iter::repeat_n(b'v', 5000));
+        assert_eq!(dec.decode(&block).unwrap()[0].1.len(), 5000);
+        assert!(dec.decode(&[0xbe]).is_err());
+        // Shrinking the table evicts existing entries.
+        let mut dec = HpackDecoder::new();
+        dec.decode(&[0x40, 0x01, b'a', 0x01, b'1']).unwrap();
+        let mut block = Vec::new();
+        encode_integer(&mut block, 5, 0x20, 0);
+        dec.decode(&block).unwrap();
+        assert!(dec.decode(&[0xbe]).is_err());
+        // Huffman bad padding / EOS.
+        assert!(huffman_decode(&[0x00]).is_err());
+        assert!(huffman_decode(&[0xff, 0xff, 0xff, 0xff]).is_err());
+        assert_eq!(huffman_decode(&[]).unwrap(), Vec::<u8>::new());
+    }
+}

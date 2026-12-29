@@ -95,14 +95,15 @@ Read this file first, then `docs/clean-room-engine-spec.md` and
 ## Current state (update when it changes)
 
 - Clean-room study study-01–41 is done; audit and spec in `docs/`.
-- Phase 3 v0.3.0 built locally 2026-12-29: HTTP/2 (own client, ALPN),
-  HLS/DASH, HTTP/SOCKS5 proxy, Basic/Digest auth, shared speed limiter,
-  grabber dialog, queue/category properties, autostart registry wiring,
-  110-dialog catalog (36 implemented / 41 generic / 33 catalogued),
-  Inno v0.3.0 script + build.ps1, visual-regression harness (self-test
-  18/18), coverage line 89.51% (core/engine/store, local llvm-cov).
-  89 tests passing, clippy clean Linux + Windows target, Windows GUI
-  exe 3.5MB cross-built, portable zip in dist/. Workflow still in
+- Phase 4 v0.4.0 built locally 2026-12-29: all 110 dialogs catalogued
+  (37 implemented / 73 generic / 0 catalogued), queue on-complete
+  actions execute (run program, cancellable shutdown countdown, exit),
+  HLS AES-128 decrypt, DASH SegmentBase+sidx, system proxy resolve
+  (env + Windows registry, wired in UI), coverage line 96.42%
+  (core/engine/store, local llvm-cov), 152 tests passing, clippy clean,
+  Windows x64 GUI exe 3.7MB + ARM64 exe 3.14MiB cross-built, portable
+  zip in dist/, Inno WinDivert vendor packaging (driver staged by hand
+  from official signed release; not committed). Workflow still in
   docs/ci (token lacks workflow scope); no repeated CI.
   Real Windows runtime NOT yet verified; owner test pending.
 - Still unproven until build + owner Windows test: scheduler edge

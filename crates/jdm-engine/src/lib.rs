@@ -16,6 +16,10 @@
 //! - HLS (m3u8) and DASH (MPD) segment downloads: see `media` module.
 //! - Proxy: HTTP proxy (absolute-form for http, CONNECT tunnel for
 //!   https) and SOCKS5 (domain or IP target, optional user/pass).
+//!   With `use_system_proxy`, the proxy is resolved per target URL
+//!   from the environment (`HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`,
+//!   `NO_PROXY` bypass) and, on Windows, the WinINET registry
+//!   settings — see `sysproxy` module. An explicit `proxy` wins.
 //! - Auth: URL userinfo or options username/password; Basic sent
 //!   pre-emptively, Digest (MD5 / MD5-sess, qop=auth) answered on a 401
 //!   challenge. Credentials are only sent to their origin.
@@ -31,11 +35,13 @@
 
 mod http2;
 mod media;
+mod sysproxy;
 
 pub use media::{
-    download_dash, download_hls, parse_dash, parse_hls, DashManifest, HlsKey, HlsPlaylist,
-    HlsSegment, HlsVariant,
+    download_dash, download_hls, parse_dash, parse_hls, DashManifest, DashSegment, DashSegmentBase,
+    HlsKey, HlsPlaylist, HlsSegment, HlsVariant,
 };
+pub use sysproxy::system_proxy_for;
 
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
@@ -519,7 +525,13 @@ pub struct DownloadOptions {
     pub connections: u32,
     pub cancel: Arc<AtomicBool>,
     /// HTTP or SOCKS5 proxy for every connection (probe included).
+    /// Takes precedence over `use_system_proxy`.
     pub proxy: Option<ProxyConfig>,
+    /// Resolve the proxy per target URL from the system settings
+    /// (environment variables, plus WinINET registry on Windows;
+    /// see [`system_proxy_for`]). Default false: direct connection
+    /// unless `proxy` is set — existing callers are unaffected.
+    pub use_system_proxy: bool,
     /// Origin credentials; override URL userinfo when set.
     pub username: Option<String>,
     pub password: Option<String>,
@@ -545,6 +557,7 @@ impl Default for DownloadOptions {
             connections: jdm_core::DEFAULT_CONNECTIONS,
             cancel: Arc::new(AtomicBool::new(false)),
             proxy: None,
+            use_system_proxy: false,
             username: None,
             password: None,
             speed_limit_bps: None,
@@ -561,6 +574,7 @@ impl Default for DownloadOptions {
 #[derive(Clone)]
 pub(crate) struct Ctx {
     pub proxy: Option<ProxyConfig>,
+    pub use_system_proxy: bool,
     pub username: Option<String>,
     pub password: Option<String>,
     auth_origin: Option<(String, String, u16)>,
@@ -581,6 +595,7 @@ impl Ctx {
         });
         Ctx {
             proxy: opts.proxy.clone(),
+            use_system_proxy: opts.use_system_proxy,
             username: opts.username.clone(),
             password: opts.password.clone(),
             auth_origin: None,
@@ -620,6 +635,20 @@ impl Ctx {
             }
         }
         Some((user, self.password.as_deref().unwrap_or("")))
+    }
+
+    /// Proxy for one target URL: the explicit proxy when set, else
+    /// the per-URL system resolution when enabled (scheme and
+    /// bypass lists differ per redirect/segment host, so this is
+    /// resolved per connection, not once per download).
+    pub(crate) fn proxy_for(&self, url: &ParsedUrl) -> Option<ProxyConfig> {
+        if let Some(proxy) = &self.proxy {
+            return Some(proxy.clone());
+        }
+        if self.use_system_proxy {
+            return sysproxy::system_proxy_for_parsed(url);
+        }
+        None
     }
 
     pub(crate) fn throttle(&self, n: u64) -> Result<()> {
@@ -906,25 +935,27 @@ fn proxy_auth_value(proxy: &ProxyConfig) -> Option<String> {
         .map(|u| basic_auth_header(u, proxy.password.as_deref().unwrap_or("")))
 }
 
-/// Open a TCP stream to the target, through the proxy when configured.
-/// For an HTTP proxy + plain http target there is no tunnel: the
-/// returned stream goes to the proxy and the request must use
-/// absolute-form (signalled by `via_http_proxy_plain`).
-fn connect_tcp(ctx: &Ctx, url: &ParsedUrl) -> Result<(TcpStream, bool)> {
-    match &ctx.proxy {
-        None => Ok((tcp_connect(&url.host, url.port)?, false)),
+/// Open a TCP stream to the target, through the proxy when configured
+/// (explicit, or system-resolved for this URL). For an HTTP proxy +
+/// plain http target there is no tunnel: the returned stream goes to
+/// the proxy and the request must use absolute-form — signalled by
+/// returning that proxy as the second value (also needed for its
+/// `Proxy-Authorization` header).
+fn connect_tcp(ctx: &Ctx, url: &ParsedUrl) -> Result<(TcpStream, Option<ProxyConfig>)> {
+    match ctx.proxy_for(url) {
+        None => Ok((tcp_connect(&url.host, url.port)?, None)),
         Some(proxy) => match proxy.kind {
             ProxyKind::Http => {
                 let mut stream = tcp_connect(&proxy.host, proxy.port)?;
                 if url.scheme == "http" {
-                    return Ok((stream, true));
+                    return Ok((stream, Some(proxy)));
                 }
                 // CONNECT tunnel, then TLS inside it.
                 let authority = url.authority();
                 let mut req = format!(
                     "CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\nProxy-Connection: keep-alive\r\n"
                 );
-                if let Some(auth) = proxy_auth_value(proxy) {
+                if let Some(auth) = proxy_auth_value(&proxy) {
                     req.push_str(&format!("Proxy-Authorization: {auth}\r\n"));
                 }
                 req.push_str("\r\n");
@@ -937,12 +968,12 @@ fn connect_tcp(ctx: &Ctx, url: &ParsedUrl) -> Result<(TcpStream, bool)> {
                         message: "proxy CONNECT refused".into(),
                     });
                 }
-                Ok((stream, false))
+                Ok((stream, None))
             }
             ProxyKind::Socks5 => {
                 let mut stream = tcp_connect(&proxy.host, proxy.port)?;
-                socks5_connect(&mut stream, proxy, url)?;
-                Ok((stream, false))
+                socks5_connect(&mut stream, &proxy, url)?;
+                Ok((stream, None))
             }
         },
     }
@@ -1174,10 +1205,11 @@ fn request_once(
     ctx: &Ctx,
     method: &str,
     url: &ParsedUrl,
-    range: Option<(u64, u64)>,
+    range: Option<(u64, Option<u64>)>,
     authorization: Option<&str>,
 ) -> Result<Response> {
-    let (stream, via_http_proxy_plain) = connect_tcp(ctx, url)?;
+    let (stream, plain_http_proxy) = connect_tcp(ctx, url)?;
+    let via_http_proxy_plain = plain_http_proxy.is_some();
     let (mut conn, alpn_h2) = maybe_tls(ctx, url, stream)?;
     let use_h2 =
         alpn_h2 || (url.scheme == "http" && ctx.http2_prior_knowledge && !via_http_proxy_plain);
@@ -1189,7 +1221,13 @@ fn request_once(
         ("accept".into(), "*/*".into()),
     ];
     if let Some((a, b)) = range {
-        extra.push(("range".into(), format!("bytes={a}-{b}")));
+        // Closed range `bytes=a-b`, or open-ended `bytes=a-` (to EOF)
+        // when the end is unknown (DASH SegmentBase media tail).
+        let value = match b {
+            Some(b) => format!("bytes={a}-{b}"),
+            None => format!("bytes={a}-"),
+        };
+        extra.push(("range".into(), value));
     }
     if let Some(auth) = authorization {
         extra.push(("authorization".into(), auth.to_string()));
@@ -1235,11 +1273,9 @@ fn request_once(
         };
         req.push_str(&format!("{pretty}: {value}\r\n"));
     }
-    if via_http_proxy_plain {
-        if let Some(proxy) = &ctx.proxy {
-            if let Some(auth) = proxy_auth_value(proxy) {
-                req.push_str(&format!("Proxy-Authorization: {auth}\r\n"));
-            }
+    if let Some(proxy) = &plain_http_proxy {
+        if let Some(auth) = proxy_auth_value(proxy) {
+            req.push_str(&format!("Proxy-Authorization: {auth}\r\n"));
         }
     }
     req.push_str("\r\n");
@@ -1281,7 +1317,7 @@ pub(crate) fn request(
     ctx: &Ctx,
     method: &str,
     url: &ParsedUrl,
-    range: Option<(u64, u64)>,
+    range: Option<(u64, Option<u64>)>,
 ) -> Result<Response> {
     let creds = ctx.credentials_for(url);
     let basic = creds.map(|(u, p)| basic_auth_header(u, p));
@@ -1320,7 +1356,7 @@ pub(crate) fn request_follow(
     ctx: &Ctx,
     method: &str,
     url: &str,
-    range: Option<(u64, u64)>,
+    range: Option<(u64, Option<u64>)>,
 ) -> Result<(Response, String)> {
     let mut current = url.to_string();
     for _ in 0..=5 {
@@ -1433,7 +1469,7 @@ fn probe_ctx(url: &str, ctx: &Ctx) -> Result<ProbeResult> {
     let mut resumable = false;
     if content_length.map(|l| l > 0).unwrap_or(true) {
         let parsed = parse_url(&final_url)?;
-        if let Ok(resp2) = request(ctx, "GET", &parsed, Some((0, 0))) {
+        if let Ok(resp2) = request(ctx, "GET", &parsed, Some((0, Some(0)))) {
             let h2 = resp2.head;
             if h2.status == 206 {
                 resumable = true;
@@ -1705,7 +1741,7 @@ where
         );
         handles.push(std::thread::spawn(move || -> Result<()> {
             let from = start + done;
-            let (mut resp, _) = request_follow(&ctx, "GET", &url, Some((from, end)))?;
+            let (mut resp, _) = request_follow(&ctx, "GET", &url, Some((from, Some(end))))?;
             if resp.http2 {
                 http2_used.store(true, Ordering::Relaxed);
             }
@@ -2634,7 +2670,14 @@ pub(crate) mod tests3 {
                         .and_then(|(_, v)| v.strip_prefix("bytes=").map(|s| s.to_string()))
                         .and_then(|v| {
                             let (a, b) = v.split_once('-')?;
-                            Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+                            let a = a.parse::<u64>().ok()?;
+                            // Open-ended bytes=N- runs to EOF.
+                            let b = if b.is_empty() {
+                                u64::MAX
+                            } else {
+                                b.parse::<u64>().ok()?
+                            };
+                            Some((a, b))
                         });
                     let total = data.len() as u64;
                     let (status, body) = match range {
@@ -2903,7 +2946,14 @@ pub(crate) mod tests3 {
                         .and_then(|(_, v)| v.strip_prefix("bytes=").map(|s| s.to_string()))
                         .and_then(|v| {
                             let (a, b) = v.split_once('-')?;
-                            Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+                            let a = a.parse::<u64>().ok()?;
+                            // Open-ended bytes=N- runs to EOF.
+                            let b = if b.is_empty() {
+                                u64::MAX
+                            } else {
+                                b.parse::<u64>().ok()?
+                            };
+                            Some((a, b))
                         });
                     let total = data.len() as u64;
                     let (status, body) = match range {
@@ -3109,7 +3159,14 @@ pub(crate) mod tests3 {
                         .and_then(|(_, v)| v.strip_prefix("bytes=").map(|s| s.to_string()))
                         .and_then(|v| {
                             let (a, b) = v.split_once('-')?;
-                            Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+                            let a = a.parse::<u64>().ok()?;
+                            // Open-ended bytes=N- runs to EOF.
+                            let b = if b.is_empty() {
+                                u64::MAX
+                            } else {
+                                b.parse::<u64>().ok()?
+                            };
+                            Some((a, b))
                         });
                     let total = data.len() as u64;
                     let (status, body) = match range {
@@ -3175,11 +3232,11 @@ pub(crate) mod tests3 {
     }
 
     #[test]
-    fn hls_encrypted_is_honest_error_and_cancel_works() {
+    fn hls_sample_aes_is_honest_error_and_cancel_works() {
         let mut files = HashMap::new();
         files.insert(
             "/enc.m3u8".to_string(),
-            b"#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:6,\nseg.ts\n#EXT-X-ENDLIST\n".to_vec(),
+            b"#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"key.bin\"\n#EXTINF:6,\nseg.ts\n#EXT-X-ENDLIST\n".to_vec(),
         );
         files.insert(
             "/plain.m3u8".to_string(),
@@ -3196,8 +3253,11 @@ pub(crate) mod tests3 {
             |_, _, _| {},
         )
         .unwrap_err();
-        assert!(format!("{err}").contains("AES-128"), "{err}");
-        assert!(!dest.exists(), "no garbage file for encrypted HLS");
+        assert!(format!("{err}").contains("SAMPLE-AES"), "{err}");
+        assert!(
+            !dest.exists(),
+            "no garbage file for unsupported HLS encryption"
+        );
         // Pre-cancelled download stops with Cancelled.
         let opts = DownloadOptions {
             cancel: Arc::new(AtomicBool::new(true)),
@@ -3238,5 +3298,1092 @@ pub(crate) mod tests3 {
         }
         assert_eq!(out.segments_used, 3);
         assert_eq!(std::fs::read(&dest).unwrap(), expected);
+    }
+    #[test]
+    fn hls_aes128_download_decrypts_end_to_end() {
+        use crate::media::aes128_cbc_encrypt_padded;
+        // Sequence-IV segments (MEDIA-SEQUENCE 7,8) under key1, then
+        // an explicit-IV segment under rotated key2, then a plain
+        // segment after METHOD=NONE. Ciphertext built with the
+        // test-only encryptor (itself pinned to FIPS-197/NIST
+        // vectors in media tests).
+        let key1: [u8; 16] = *b"0123456789abcdef";
+        let key2: [u8; 16] = *b"fedcba9876543210";
+        let plain1: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let plain2: Vec<u8> = (0..50_001u32).map(|i| (i % 241) as u8).collect();
+        let plain3: Vec<u8> = (0..33_333u32).map(|i| (i % 239) as u8).collect();
+        let plain4 = vec![0x5au8; 4096];
+        let seq_iv = |seq: u64| {
+            let mut iv = [0u8; 16];
+            iv[8..].copy_from_slice(&seq.to_be_bytes());
+            iv
+        };
+        let explicit_iv: [u8; 16] = [0x2a; 16];
+        let mut files = HashMap::new();
+        files.insert(
+            "/enc.m3u8".to_string(),
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:7\n\
+              #EXT-X-KEY:METHOD=AES-128,URI=\"key1.bin\"\n\
+              #EXTINF:6,\nseg1.ts\n#EXTINF:6,\nseg2.ts\n\
+              #EXT-X-KEY:METHOD=AES-128,URI=\"key2.bin\",IV=0x2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a\n\
+              #EXTINF:6,\nseg3.ts\n\
+              #EXT-X-KEY:METHOD=NONE\n\
+              #EXTINF:6,\nseg4.ts\n#EXT-X-ENDLIST\n"
+                .to_vec(),
+        );
+        files.insert("/key1.bin".to_string(), key1.to_vec());
+        // Trailing newline on the key file is tolerated.
+        let mut key2_file = key2.to_vec();
+        key2_file.push(b'\n');
+        files.insert("/key2.bin".to_string(), key2_file);
+        files.insert(
+            "/seg1.ts".to_string(),
+            aes128_cbc_encrypt_padded(&key1, &seq_iv(7), &plain1),
+        );
+        files.insert(
+            "/seg2.ts".to_string(),
+            aes128_cbc_encrypt_padded(&key1, &seq_iv(8), &plain2),
+        );
+        files.insert(
+            "/seg3.ts".to_string(),
+            aes128_cbc_encrypt_padded(&key2, &explicit_iv, &plain3),
+        );
+        files.insert("/seg4.ts".to_string(), plain4.clone());
+        let base = serve_map(files, HashSet::new());
+        let dest = temp_dest("hls-aes128");
+        let out = download_hls(
+            &format!("{base}/enc.m3u8"),
+            &dest,
+            &DownloadOptions::default(),
+            |_, _, _| {},
+        )
+        .unwrap();
+        let mut expected = plain1.clone();
+        expected.extend_from_slice(&plain2);
+        expected.extend_from_slice(&plain3);
+        expected.extend_from_slice(&plain4);
+        assert_eq!(out.segments_used, 4);
+        assert_eq!(out.downloaded, expected.len() as u64);
+        assert_eq!(std::fs::read(&dest).unwrap(), expected);
+
+        // Wrong key bytes: honest error, not garbage output claimed
+        // as success. (File may hold earlier segments; the download
+        // as a whole fails.)
+        let mut files = HashMap::new();
+        files.insert(
+            "/enc.m3u8".to_string(),
+            b"#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:6,\nseg.ts\n#EXT-X-ENDLIST\n"
+                .to_vec(),
+        );
+        files.insert("/key.bin".to_string(), vec![0u8; 16]);
+        files.insert(
+            "/seg.ts".to_string(),
+            aes128_cbc_encrypt_padded(&key1, &seq_iv(0), &plain4),
+        );
+        let base = serve_map(files, HashSet::new());
+        let dest = temp_dest("hls-aes128-wrong-key");
+        let err = download_hls(
+            &format!("{base}/enc.m3u8"),
+            &dest,
+            &DownloadOptions::default(),
+            |_, _, _| {},
+        )
+        .unwrap_err();
+        assert!(format!("{err}").contains("PKCS#7"), "{err}");
+    }
+
+    #[test]
+    fn dash_segment_base_download_ranges_in_order() {
+        // File layout: init[0..1000) sidx[1000..1068) seg1 seg2 seg3.
+        let init = vec![0xAAu8; 1000];
+        let segs: Vec<Vec<u8>> = [5000usize, 6000, 7000]
+            .iter()
+            .enumerate()
+            .map(|(s, len)| (0..*len).map(|i| ((i + s * 13) % 251) as u8).collect())
+            .collect();
+        let sidx = crate::media::make_sidx_box(&[5000, 6000, 7000]);
+        let index_start = init.len() as u64;
+        let index_end = index_start + sidx.len() as u64 - 1;
+        let mut movie = init.clone();
+        movie.extend_from_slice(&sidx);
+        for seg in &segs {
+            movie.extend_from_slice(seg);
+        }
+        let mpd = format!(
+            r#"<?xml version="1.0"?><MPD mediaPresentationDuration="PT12S" type="static"><Period><AdaptationSet mimeType="video/mp4"><Representation id="v1" bandwidth="1000000"><BaseURL>movie.mp4</BaseURL><SegmentBase indexRange="{index_start}-{index_end}" timescale="1000"><Initialization range="0-{}"/></SegmentBase></Representation></AdaptationSet></Period></MPD>"#,
+            init.len() - 1
+        );
+        let mut files = HashMap::new();
+        files.insert("/manifest.mpd".to_string(), mpd.into_bytes());
+        files.insert("/movie.mp4".to_string(), movie);
+        let base = serve_map(files, HashSet::new());
+        let dest = temp_dest("dash-segment-base");
+        let out = download_dash(
+            &format!("{base}/manifest.mpd"),
+            &dest,
+            &DownloadOptions::default(),
+            |_, _, _| {},
+        )
+        .unwrap();
+        // Init + media segments appended in order; sidx not written.
+        let mut expected = init.clone();
+        for seg in &segs {
+            expected.extend_from_slice(seg);
+        }
+        assert_eq!(out.segments_used, 3);
+        assert_eq!(out.downloaded, expected.len() as u64);
+        assert_eq!(std::fs::read(&dest).unwrap(), expected);
+    }
+
+    #[test]
+    fn dash_segment_base_without_index_fetches_tail() {
+        // No indexRange: init range + open-ended media tail.
+        let init = vec![0xBBu8; 800];
+        let media: Vec<u8> = (0..40_000u32).map(|i| (i % 251) as u8).collect();
+        let mut movie = init.clone();
+        movie.extend_from_slice(&media);
+        let mut files = HashMap::new();
+        files.insert(
+            "/manifest.mpd".to_string(),
+            br#"<?xml version="1.0"?><MPD type="static"><Period><AdaptationSet><Representation id="v1" bandwidth="100"><BaseURL>movie.mp4</BaseURL><SegmentBase><Initialization range="0-799"/></SegmentBase></Representation></AdaptationSet></Period></MPD>"#.to_vec(),
+        );
+        files.insert("/movie.mp4".to_string(), movie.clone());
+        let base = serve_map(files, HashSet::new());
+        let dest = temp_dest("dash-segment-base-tail");
+        let out = download_dash(
+            &format!("{base}/manifest.mpd"),
+            &dest,
+            &DownloadOptions::default(),
+            |_, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(out.downloaded, movie.len() as u64);
+        assert_eq!(std::fs::read(&dest).unwrap(), movie);
+    }
+
+    #[test]
+    fn system_proxy_env_wiring_end_to_end() {
+        // A fake HTTP proxy that answers any absolute-form request
+        // with fixed data and records the request line. The download
+        // target host never resolves/connects directly — only the
+        // proxy is contacted — proving env resolution is wired into
+        // the connection path when use_system_proxy is set.
+        let data: Vec<u8> = (0..10_000u32).map(|i| (i % 251) as u8).collect();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_addr = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_srv = Arc::clone(&seen);
+        let data_srv = data.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let seen = Arc::clone(&seen_srv);
+                let data = data_srv.clone();
+                std::thread::spawn(move || {
+                    let (line, _headers) = read_request_head(&stream);
+                    seen.lock().unwrap().push(line);
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        data.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(&data);
+                });
+            }
+        });
+
+        // Save/restore the proxy env around the test. Only this test
+        // enables use_system_proxy, so parallel tests (which never
+        // resolve the system proxy) are unaffected.
+        let names = [
+            "http_proxy",
+            "HTTP_PROXY",
+            "https_proxy",
+            "HTTPS_PROXY",
+            "all_proxy",
+            "ALL_PROXY",
+            "no_proxy",
+            "NO_PROXY",
+        ];
+        let saved: Vec<(&str, Option<String>)> =
+            names.iter().map(|n| (*n, std::env::var(n).ok())).collect();
+        for name in names {
+            std::env::remove_var(name);
+        }
+        std::env::set_var("HTTP_PROXY", format!("http://{proxy_addr}"));
+        std::env::set_var("http_proxy", format!("http://{proxy_addr}"));
+
+        let dest = temp_dest("system-proxy");
+        let opts = DownloadOptions {
+            connections: 1,
+            use_system_proxy: true,
+            ..Default::default()
+        };
+        let result = download("http://example.com/file.bin", &dest, &opts, |_, _, _| {});
+
+        // NO_PROXY bypass: with example.com bypassed the engine must
+        // NOT contact the proxy (direct connect will fail in the
+        // sandbox or hit the real network — either way the proxy
+        // must see no second download; we only assert proxy traffic
+        // is unchanged, using a probe that we expect to fail or
+        // succeed without the proxy). Use an unroutable bypass host
+        // to keep it deterministic and offline.
+        std::env::set_var("NO_PROXY", "bypass.invalid");
+        let dest2 = temp_dest("system-proxy-bypass");
+        let bypass_result = download(
+            "http://bypass.invalid/file.bin",
+            &dest2,
+            &opts,
+            |_, _, _| {},
+        );
+
+        for (name, value) in saved {
+            match value {
+                Some(v) => std::env::set_var(name, v),
+                None => std::env::remove_var(name),
+            }
+        }
+
+        let out = result.unwrap();
+        assert_eq!(out.downloaded, data.len() as u64);
+        assert_eq!(std::fs::read(&dest).unwrap(), data);
+        let lines = seen.lock().unwrap().clone();
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("http://example.com/file.bin")),
+            "proxy must see absolute-form request, saw: {lines:?}"
+        );
+        assert!(bypass_result.is_err(), "bypass host must not resolve");
+        assert!(
+            !lines.iter().any(|l| l.contains("bypass.invalid")),
+            "bypassed host must not reach the proxy, saw: {lines:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests_cov {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::net::TcpListener;
+
+    #[test]
+    fn url_parse_and_resolve_edges() {
+        let u = parse_url("HTTP://User%40x:p%3Ass@Example.COM?x=1#frag").unwrap();
+        assert_eq!(u.scheme, "http");
+        assert_eq!(u.host, "Example.COM");
+        assert_eq!(u.path, "/?x=1");
+        assert_eq!(u.username.as_deref(), Some("User@x"));
+        assert_eq!(u.password.as_deref(), Some("p:ss"));
+        let u = parse_url("https://[2001:db8::1]/f").unwrap();
+        assert_eq!(u.authority(), "[2001:db8::1]:443");
+        assert_eq!(u.authority_omit_default(), "[2001:db8::1]");
+        let u = parse_url("http://[::1]:8080").unwrap();
+        assert_eq!(u.authority_omit_default(), "[::1]:8080");
+        assert_eq!(parse_url("http://h").unwrap().path, "/");
+        assert_eq!(parse_url("http://user@h/").unwrap().password, None);
+        for bad in [
+            "example.com/f",
+            "ftp://h/f",
+            "http:///f",
+            "http://h:99999/f",
+            "http://h:abc/f",
+            "http://[::1/f",
+            "http://[::1]:abc/f",
+            "",
+        ] {
+            assert!(parse_url(bad).is_err(), "{bad:?}");
+        }
+        assert!(matches!(
+            parse_url("ftp://h/f"),
+            Err(EngineError::UnsupportedScheme(_))
+        ));
+
+        let base = parse_url("http://h:8080/a/b/file.zip?old=1").unwrap();
+        assert_eq!(resolve_url(&base, "https://x/y"), "https://x/y");
+        assert_eq!(resolve_url(&base, "//cdn/x"), "http://cdn/x");
+        assert_eq!(resolve_url(&base, ""), "http://h:8080/a/b/file.zip?old=1");
+        assert_eq!(
+            resolve_url(&base, "?new=2"),
+            "http://h:8080/a/b/file.zip?new=2"
+        );
+        assert_eq!(resolve_url(&base, "../c.zip"), "http://h:8080/a/c.zip");
+        assert_eq!(
+            resolve_url(&base, "./c.zip?q=1"),
+            "http://h:8080/a/b/c.zip?q=1"
+        );
+        assert_eq!(resolve_url(&base, "/root/"), "http://h:8080/root/");
+        assert_eq!(resolve_url(&base, "../../x"), "http://h:8080/x");
+        assert_eq!(resolve_url(&base, "sub/"), "http://h:8080/a/b/sub/");
+        assert_eq!(percent_decode("%zz%2"), "%zz%2");
+        assert_eq!(percent_decode("a+b"), "a+b");
+    }
+
+    #[test]
+    fn proxy_config_and_limiter_edges() {
+        let p = ProxyConfig::parse("socks5h://u:p@proxy:1081").unwrap();
+        assert_eq!((p.kind, p.port), (ProxyKind::Socks5, 1081));
+        assert_eq!(ProxyConfig::parse("http://proxy").unwrap().port, 8080);
+        assert_eq!(ProxyConfig::parse("socks5://proxy").unwrap().port, 1080);
+        assert!(ProxyConfig::parse("proxy:8080").is_err());
+        assert!(ProxyConfig::parse("https://proxy:443").is_err());
+        let dbg = format!(
+            "{:?}",
+            ProxyConfig::parse("http://u:secret@proxy:1").unwrap()
+        );
+        assert!(!dbg.contains("secret") && dbg.contains("***"), "{dbg}");
+        assert!(proxy_auth_value(&ProxyConfig::parse("http://proxy:1").unwrap()).is_none());
+
+        let limiter = RateLimiter::new(1000);
+        assert_eq!(limiter.rate_bps(), 1000);
+        assert!(format!("{limiter:?}").contains("1000"));
+        let cancel = AtomicBool::new(false);
+        limiter.acquire(500, &cancel).unwrap(); // within initial burst
+        limiter.set_rate_bps(0); // unlimited
+        assert_eq!(limiter.rate_bps(), 0);
+        limiter.acquire(u64::MAX / 2, &cancel).unwrap();
+        limiter.set_rate_bps(10);
+        let cancelled = AtomicBool::new(true);
+        assert!(matches!(
+            limiter.acquire(10_000, &cancelled),
+            Err(EngineError::Cancelled)
+        ));
+    }
+
+    #[test]
+    fn ctx_credentials_origin_binding() {
+        let opts = DownloadOptions {
+            username: Some("opt".into()),
+            password: Some("pw".into()),
+            ..DownloadOptions::default()
+        };
+        let mut ctx = Ctx::from_options(&opts, None);
+        ctx.bind_credentials(&parse_url("http://urluser:urlpw@h:8080/f").unwrap());
+        // Options credentials win over URL userinfo, bound to first origin.
+        assert_eq!(
+            ctx.credentials_for(&parse_url("http://h:8080/other").unwrap()),
+            Some(("opt", "pw"))
+        );
+        assert_eq!(
+            ctx.credentials_for(&parse_url("http://evil/f").unwrap()),
+            None
+        );
+        assert_eq!(
+            ctx.credentials_for(&parse_url("https://h:8080/f").unwrap()),
+            None
+        );
+        // URL userinfo adopted when options carry none.
+        let mut ctx = Ctx::from_options(&DownloadOptions::default(), None);
+        ctx.bind_credentials(&parse_url("http://u@h/f").unwrap());
+        assert_eq!(
+            ctx.credentials_for(&parse_url("http://h/f").unwrap()),
+            Some(("u", ""))
+        );
+        // No credentials at all.
+        let ctx = Ctx::from_options(&DownloadOptions::default(), None);
+        assert_eq!(ctx.credentials_for(&parse_url("http://h/f").unwrap()), None);
+        // Explicit proxy wins in proxy_for.
+        let opts = DownloadOptions {
+            proxy: Some(ProxyConfig::parse("http://p:1").unwrap()),
+            use_system_proxy: true,
+            ..DownloadOptions::default()
+        };
+        let ctx = Ctx::from_options(&opts, None);
+        assert_eq!(
+            ctx.proxy_for(&parse_url("http://h/").unwrap())
+                .unwrap()
+                .host,
+            "p"
+        );
+        assert!(ctx.throttle(123).is_ok());
+    }
+
+    #[test]
+    fn digest_parse_and_response_edges() {
+        assert!(parse_digest_challenge("Basic realm=\"x\"").is_none());
+        assert!(parse_digest_challenge("Digest realm=\"x\"").is_none()); // no nonce
+        let ch = parse_digest_challenge(
+            "Digest realm=\"a, b\", nonce=abc123, qop=\"auth-int,auth\", \
+             algorithm=MD5-sess, opaque=\"op\\\"q\", stale=true",
+        )
+        .unwrap();
+        assert_eq!(ch.realm, "a, b");
+        assert_eq!(ch.nonce, "abc123");
+        assert_eq!(ch.opaque.as_deref(), Some("op\"q"));
+        let header = digest_response("u", "p", "GET", "/f", &ch, "cn", "00000001").unwrap();
+        assert!(header.contains("qop=auth"));
+        assert!(header.contains("opaque=\"op\"q\""));
+        assert!(header.contains("algorithm=MD5-sess"));
+
+        let mk = |qop: Option<&str>, algorithm: Option<&str>| DigestChallenge {
+            realm: "r".into(),
+            nonce: "n".into(),
+            qop: qop.map(|s| s.into()),
+            algorithm: algorithm.map(|s| s.into()),
+            opaque: None,
+        };
+        assert!(
+            digest_response("u", "p", "GET", "/f", &mk(Some("auth-int"), None), "c", "1").is_none()
+        );
+        assert!(
+            digest_response("u", "p", "GET", "/f", &mk(None, Some("SHA-256")), "c", "1").is_none()
+        );
+        let no_qop = digest_response("u", "p", "GET", "/f", &mk(None, None), "c", "1").unwrap();
+        assert!(!no_qop.contains("qop=") && !no_qop.contains("algorithm="));
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
+        assert_eq!(md5_hex(b""), "d41d8cd98f00b204e9800998ecf8427e");
+        assert_eq!(make_cnonce().len(), 16);
+        assert_ne!(make_cnonce(), make_cnonce());
+    }
+
+    #[test]
+    fn head_disposition_plan_state_edges() {
+        let head = read_head(&mut io::Cursor::new(
+            b"HTTP/1.1 200 OK\nX-A: 1\nno-colon-here\nContent-Length: 5\n\n".to_vec(),
+        ))
+        .unwrap();
+        assert_eq!(head.status, 200);
+        assert_eq!(head.get("x-a"), Some("1"));
+        assert_eq!(head.get("missing"), None);
+        assert!(read_head(&mut io::Cursor::new(b"garbage\r\n\r\n".to_vec())).is_err());
+        assert!(read_head(&mut io::Cursor::new(Vec::new())).is_err());
+        // EOF right after status line.
+        let head = read_head(&mut io::Cursor::new(b"HTTP/1.1 204 No Content".to_vec())).unwrap();
+        assert_eq!(head.status, 204);
+
+        assert_eq!(
+            file_name_from_disposition("attachment; filename*=UTF-8''My%20File.zip"),
+            Some("My%20File.zip".into())
+        );
+        assert_eq!(
+            file_name_from_disposition("attachment; filename*=UTF-8''"),
+            None
+        );
+        assert_eq!(
+            file_name_from_disposition("attachment; filename=\"\""),
+            None
+        );
+        assert_eq!(file_name_from_disposition("inline"), None);
+        assert_eq!(
+            file_name_from_disposition("attachment; FILENAME=plain.zip"),
+            Some("plain.zip".into())
+        );
+
+        assert!(plan_segments(0, 8).is_empty());
+        assert_eq!(plan_segments(1, 8), vec![(0, 0)]);
+        assert_eq!(plan_segments(100, 0).len(), 1);
+        assert_eq!(plan_segments(100 * 1024 * 1024, 1000).len(), 32);
+        let plan = plan_segments(10, 3);
+        assert_eq!(plan, vec![(0, 9)]); // <256KiB per segment restraint
+
+        let dir = std::env::temp_dir().join(format!("jdm-engine-cov-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("x.jdmstate");
+        assert!(ResumeState::load(&path).is_none());
+        std::fs::write(&path, "url=\ntotal=10\nseg=0,9,0\n").unwrap();
+        assert!(ResumeState::load(&path).is_none());
+        std::fs::write(&path, "url=u\ntotal=abc\nseg=0,9,0\n").unwrap();
+        assert!(ResumeState::load(&path).is_none());
+        std::fs::write(&path, "url=u\ntotal=10\nseg=bad\nseg=0,9\n").unwrap();
+        assert!(ResumeState::load(&path).is_none());
+        std::fs::write(&path, "junk\nurl=u\ntotal=10\nseg=0,9,10\n").unwrap();
+        let state = ResumeState::load(&path).unwrap();
+        assert!(state.is_complete() && state.downloaded() == 10);
+        assert!(!ResumeState {
+            url: "u".into(),
+            total: 0,
+            segments: vec![]
+        }
+        .is_complete());
+        // Save into a nonexistent directory errors honestly.
+        assert!(state.save(&dir.join("no/such/dir/x.jdmstate")).is_err());
+        assert_eq!(
+            state_path_for(Path::new("/a/b.zip")),
+            PathBuf::from("/a/b.zip.jdmstate")
+        );
+
+        let mut meter = SpeedMeter::default();
+        assert_eq!(meter.current(), 0.0);
+        assert_eq!(meter.sample(1000), 0.0); // too soon to sample
+        assert!(server_name("bad_host!").is_err());
+        assert!(server_name("127.0.0.1").is_ok());
+        for (err, needle) in [
+            (EngineError::InvalidUrl("x".into()), "invalid URL"),
+            (
+                EngineError::UnsupportedScheme("ftp".into()),
+                "not supported",
+            ),
+            (
+                EngineError::Http {
+                    status: 404,
+                    message: "gone".into(),
+                },
+                "HTTP 404",
+            ),
+            (EngineError::Tls("bad".into()), "TLS error"),
+            (EngineError::Cancelled, "cancelled"),
+            (EngineError::Protocol("bad".into()), "protocol error"),
+        ] {
+            assert!(err.to_string().contains(needle), "{err}");
+        }
+        let io_err: EngineError = io::Error::new(io::ErrorKind::BrokenPipe, "pipe").into();
+        assert!(io_err.to_string().contains("I/O error"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- scripted local servers ----
+
+    fn serve_handler<F>(handler: F) -> String
+    where
+        F: Fn(TcpStream) + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handler = Arc::new(handler);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { break };
+                let handler = Arc::clone(&handler);
+                std::thread::spawn(move || {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                    handler(stream);
+                });
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    fn read_http_head(stream: &TcpStream) -> String {
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut head = String::new();
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                break;
+            }
+            head.push_str(&line);
+            if line == "\r\n" || line == "\n" {
+                break;
+            }
+        }
+        head
+    }
+
+    /// Serve raw responses in connection order; capture request heads.
+    fn serve_script(responses: Vec<Vec<u8>>) -> (String, Arc<Mutex<Vec<String>>>) {
+        let queue = Arc::new(Mutex::new(VecDeque::from(responses)));
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let captured2 = Arc::clone(&captured);
+        let base = serve_handler(move |mut stream| {
+            let head = read_http_head(&stream);
+            captured2.lock().unwrap().push(head);
+            if let Some(resp) = queue.lock().unwrap().pop_front() {
+                let _ = stream.write_all(&resp);
+            }
+        });
+        (base, captured)
+    }
+
+    fn resp(status: u16, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
+        let mut out = format!("HTTP/1.1 {status} X\r\n").into_bytes();
+        for (k, v) in headers {
+            out.extend_from_slice(format!("{k}: {v}\r\n").as_bytes());
+        }
+        out.extend_from_slice(b"Connection: close\r\n\r\n");
+        out.extend_from_slice(body);
+        out
+    }
+    fn cl(body: &[u8]) -> Vec<u8> {
+        resp(200, &[("Content-Length", &body.len().to_string())], body)
+    }
+    fn dest(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("jdm-engine-cov-{}-{name}", std::process::id()))
+    }
+
+    #[test]
+    fn redirect_and_auth_error_paths() {
+        let opts = DownloadOptions::default();
+        // Redirect loop: more than 5 redirects is a protocol error.
+        let responses: Vec<Vec<u8>> = (0..8)
+            .map(|_| resp(302, &[("Location", "/loop")], b""))
+            .collect();
+        let (base, _) = serve_script(responses);
+        let err = probe_with_options(&format!("{base}/loop"), &opts).unwrap_err();
+        assert!(err.to_string().contains("too many redirects"), "{err}");
+        // Redirect to an unsupported scheme.
+        let (base, _) = serve_script(vec![resp(302, &[("Location", "ftp://h/f")], b"")]);
+        assert!(matches!(
+            probe_with_options(&format!("{base}/f"), &opts),
+            Err(EngineError::UnsupportedScheme(_))
+        ));
+        // 302 without Location is returned as-is.
+        let (base, _) = serve_script(vec![
+            resp(302, &[("Content-Length", "0")], b""),
+            resp(302, &[("Content-Length", "0")], b""),
+        ]);
+        let probe = probe_with_options(&format!("{base}/f"), &opts).unwrap();
+        assert_eq!(probe.status, 302);
+
+        // Credentials never leak to a redirect target origin.
+        let (base2, captured2) = serve_script(vec![resp(200, &[("Content-Length", "0")], b"")]);
+        let location = format!("{base2}/file");
+        let (base1, captured1) = serve_script(vec![resp(302, &[("Location", &location)], b"")]);
+        let opts = DownloadOptions {
+            username: Some("u".into()),
+            password: Some("p".into()),
+            ..DownloadOptions::default()
+        };
+        probe_with_options(&format!("{base1}/file"), &opts).unwrap();
+        assert!(captured1.lock().unwrap()[0]
+            .to_ascii_lowercase()
+            .contains("authorization: basic"));
+        assert!(!captured2.lock().unwrap()[0]
+            .to_ascii_lowercase()
+            .contains("authorization"));
+
+        // 401 variants that cannot be answered surface as HTTP 401.
+        for (name, challenge, with_creds) in [
+            ("basic-nocreds", "Basic realm=\"x\"", false),
+            (
+                "digest-sha256",
+                "Digest realm=\"r\", nonce=\"n\", algorithm=SHA-256",
+                true,
+            ),
+            (
+                "digest-auth-int",
+                "Digest realm=\"r\", nonce=\"n\", qop=\"auth-int\"",
+                true,
+            ),
+            ("digest-garbage", "Digest nonsense", true),
+        ] {
+            let (base, captured) = serve_script(vec![resp(
+                401,
+                &[("WWW-Authenticate", challenge), ("Content-Length", "0")],
+                b"",
+            )]);
+            let opts = if with_creds {
+                DownloadOptions {
+                    username: Some("u".into()),
+                    password: Some("p".into()),
+                    ..DownloadOptions::default()
+                }
+            } else {
+                DownloadOptions::default()
+            };
+            let err = probe_with_options(&format!("{base}/f"), &opts).unwrap_err();
+            assert!(
+                matches!(err, EngineError::Http { status: 401, .. }),
+                "{name}: {err}"
+            );
+            assert_eq!(captured.lock().unwrap().len(), 1, "{name}");
+        }
+    }
+
+    #[test]
+    fn probe_fallback_paths() {
+        let opts = DownloadOptions::default();
+        // HEAD refused (405): size learned from 206 content-range.
+        let (base, _) = serve_script(vec![
+            resp(405, &[("Content-Length", "0")], b""),
+            resp(
+                206,
+                &[
+                    ("Content-Length", "1"),
+                    ("Content-Range", "bytes 0-0/12345"),
+                ],
+                b"x",
+            ),
+        ]);
+        let probe = probe_with_options(&format!("{base}/f"), &opts).unwrap();
+        assert_eq!(probe.content_length, Some(12345));
+        assert!(probe.resumable && probe.status == 200);
+        // HEAD 501 + range ignored (200): size from GET content-length.
+        let (base, _) = serve_script(vec![
+            resp(501, &[("Content-Length", "0")], b""),
+            resp(200, &[("Content-Length", "777")], b""),
+        ]);
+        let probe = probe_with_options(&format!("{base}/f"), &opts).unwrap();
+        assert_eq!(probe.content_length, Some(777));
+        assert!(!probe.resumable);
+        // Unparseable content-range total keeps HEAD size.
+        let (base, _) = serve_script(vec![
+            resp(
+                200,
+                &[("Content-Length", "50"), ("Accept-Ranges", "bytes")],
+                b"",
+            ),
+            resp(
+                206,
+                &[("Content-Length", "1"), ("Content-Range", "bytes 0-0/*")],
+                b"x",
+            ),
+        ]);
+        let probe = probe_with_options(&format!("{base}/f"), &opts).unwrap();
+        assert_eq!(probe.content_length, Some(50));
+        assert!(probe.accept_ranges);
+        // Zero-length file: no range probe needed.
+        let (base, captured) = serve_script(vec![resp(200, &[("Content-Length", "0")], b"")]);
+        let probe = probe_with_options(&format!("{base}/f"), &opts).unwrap();
+        assert_eq!(probe.content_length, Some(0));
+        assert_eq!(captured.lock().unwrap().len(), 1);
+        // HEAD 404 is an error without a range probe.
+        let (base, captured) = serve_script(vec![resp(404, &[("Content-Length", "0")], b"")]);
+        assert!(matches!(
+            probe_with_options(&format!("{base}/f"), &opts),
+            Err(EngineError::Http { status: 404, .. })
+        ));
+        assert_eq!(captured.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn download_single_error_paths() {
+        let opts = DownloadOptions::default();
+        // Chunked body with extensions + trailer downloads fine.
+        let (base, _) = serve_script(vec![
+            resp(200, &[], b""), // HEAD, no length
+            resp(200, &[], b""), // range probe, no length
+            resp(
+                200,
+                &[("Transfer-Encoding", "chunked")],
+                b"3;ext=1\r\nabc\r\n0\r\nX-Trailer: 1\r\n\r\n",
+            ),
+        ]);
+        let d = dest("chunked-ok");
+        let out = download(&format!("{base}/f"), &d, &opts, |_, _, _| {}).unwrap();
+        assert_eq!(out.downloaded, 3);
+        assert_eq!(std::fs::read(&d).unwrap(), b"abc");
+        // Bad chunk size and EOF inside a chunk are errors.
+        for (name, body) in [
+            ("chunk-bad", &b"zz\r\nabc\r\n"[..]),
+            ("chunk-eof", &b"a\r\nabc"[..]),
+            ("chunk-empty", &b""[..]),
+        ] {
+            let (base, _) = serve_script(vec![
+                resp(200, &[], b""),
+                resp(200, &[], b""),
+                resp(200, &[("Transfer-Encoding", "chunked")], body),
+            ]);
+            let result = download(&format!("{base}/f"), &dest(name), &opts, |_, _, _| {});
+            if name == "chunk-empty" {
+                assert_eq!(result.unwrap().downloaded, 0);
+            } else {
+                assert!(result.is_err(), "{name}");
+            }
+        }
+        // Declared length longer than body: incomplete error.
+        let (base, _) = serve_script(vec![
+            resp(200, &[("Content-Length", "100")], b""),
+            resp(200, &[("Content-Length", "100")], b""),
+            resp(200, &[("Content-Length", "100")], b"0123456789"),
+        ]);
+        let err = download(
+            &format!("{base}/f"),
+            &dest("incomplete"),
+            &opts,
+            |_, _, _| {},
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("incomplete: 10/100"), "{err}");
+        // GET 500 after a good probe.
+        let (base, _) = serve_script(vec![
+            resp(200, &[("Content-Length", "10")], b""),
+            resp(200, &[("Content-Length", "10")], b""),
+            resp(500, &[("Content-Length", "0")], b""),
+        ]);
+        assert!(matches!(
+            download(&format!("{base}/f"), &dest("get500"), &opts, |_, _, _| {}),
+            Err(EngineError::Http { status: 500, .. })
+        ));
+        // Cancelled before the body read.
+        let (base, _) = serve_script(vec![
+            resp(200, &[("Content-Length", "10")], b""),
+            resp(200, &[("Content-Length", "10")], b""),
+            cl(b"0123456789"),
+        ]);
+        let opts = DownloadOptions {
+            cancel: Arc::new(AtomicBool::new(true)),
+            ..DownloadOptions::default()
+        };
+        assert!(matches!(
+            download(
+                &format!("{base}/f"),
+                &dest("cancel-single"),
+                &opts,
+                |_, _, _| {}
+            ),
+            Err(EngineError::Cancelled)
+        ));
+        // 204 GET: no body, zero downloaded, success.
+        let (base, _) = serve_script(vec![
+            resp(200, &[], b""),
+            resp(200, &[], b""),
+            resp(204, &[("Content-Length", "10")], b"0123456789"),
+        ]);
+        let out = download(
+            &format!("{base}/f"),
+            &dest("no-content"),
+            &DownloadOptions::default(),
+            |_, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(out.downloaded, 0);
+    }
+
+    #[test]
+    fn download_segmented_error_paths() {
+        let head = resp(
+            200,
+            &[("Content-Length", "1000"), ("Accept-Ranges", "bytes")],
+            b"",
+        );
+        let range_probe = resp(
+            206,
+            &[("Content-Length", "1"), ("Content-Range", "bytes 0-0/1000")],
+            b"x",
+        );
+        let opts = DownloadOptions {
+            connections: 1,
+            ..DownloadOptions::default()
+        };
+        // Worker range request refused with 200.
+        let (base, _) = serve_script(vec![
+            head.clone(),
+            range_probe.clone(),
+            resp(200, &[("Content-Length", "1000")], &[7u8; 1000]),
+        ]);
+        let d = dest("seg-refused");
+        let err = download(&format!("{base}/f"), &d, &opts, |_, _, _| {}).unwrap_err();
+        assert!(err.to_string().contains("range request refused"), "{err}");
+        let _ = std::fs::remove_file(state_path_for(&d));
+        // Worker connection closes early.
+        let (base, _) = serve_script(vec![
+            head.clone(),
+            range_probe.clone(),
+            resp(206, &[("Content-Length", "1000")], &[7u8; 10]),
+        ]);
+        let d = dest("seg-early");
+        let err = download(&format!("{base}/f"), &d, &opts, |_, _, _| {}).unwrap_err();
+        assert!(err.to_string().contains("closed early"), "{err}");
+        // Resume state was persisted for the failed download.
+        assert!(state_path_for(&d).exists());
+        let _ = std::fs::remove_file(state_path_for(&d));
+        // Cancelled segmented download.
+        let (base, _) = serve_script(vec![
+            head,
+            range_probe,
+            resp(206, &[("Content-Length", "1000")], &[7u8; 1000]),
+        ]);
+        let opts = DownloadOptions {
+            connections: 1,
+            cancel: Arc::new(AtomicBool::new(true)),
+            ..DownloadOptions::default()
+        };
+        let d = dest("seg-cancel");
+        assert!(matches!(
+            download(&format!("{base}/f"), &d, &opts, |_, _, _| {}),
+            Err(EngineError::Cancelled)
+        ));
+        let _ = std::fs::remove_file(state_path_for(&d));
+    }
+
+    #[test]
+    fn proxy_connect_error_paths() {
+        // CONNECT refused (407), with Proxy-Authorization sent.
+        let (base, captured) = serve_script(vec![resp(407, &[("Content-Length", "0")], b"")]);
+        let proxy =
+            ProxyConfig::parse(&format!("http://u:p@{}", &base["http://".len()..])).unwrap();
+        let opts = DownloadOptions {
+            proxy: Some(proxy),
+            ..DownloadOptions::default()
+        };
+        let err = probe_with_options("https://example.com:8443/f", &opts).unwrap_err();
+        assert!(
+            matches!(err, EngineError::Http { status: 407, .. }),
+            "{err}"
+        );
+        let head = captured.lock().unwrap()[0].clone();
+        assert!(head.starts_with("CONNECT example.com:8443"), "{head}");
+        assert!(head
+            .to_ascii_lowercase()
+            .contains("proxy-authorization: basic"));
+
+        // Garbage status line / immediate close / oversized head.
+        for (name, raw) in [
+            ("garbage", b"HELLO THERE\r\n\r\n".to_vec()),
+            ("closed", Vec::new()),
+            ("huge", vec![b'a'; 70 * 1024]),
+        ] {
+            let (base, _) = serve_script(vec![raw]);
+            let proxy =
+                ProxyConfig::parse(&format!("http://{}", &base["http://".len()..])).unwrap();
+            let opts = DownloadOptions {
+                proxy: Some(proxy),
+                ..DownloadOptions::default()
+            };
+            let err = probe_with_options("https://example.com/f", &opts).unwrap_err();
+            assert!(matches!(err, EngineError::Protocol(_)), "{name}: {err}");
+        }
+
+        // CONNECT succeeds but TLS server name is invalid.
+        let (base, _) = serve_script(vec![resp(200, &[], b"")]);
+        let proxy = ProxyConfig::parse(&format!("http://{}", &base["http://".len()..])).unwrap();
+        let opts = DownloadOptions {
+            proxy: Some(proxy),
+            ..DownloadOptions::default()
+        };
+        let err = probe_with_options("https://bad_host!/f", &opts).unwrap_err();
+        assert!(matches!(err, EngineError::Tls(_)), "{err}");
+    }
+
+    fn socks_read_greeting(stream: &mut TcpStream) {
+        let mut head = [0u8; 2];
+        stream.read_exact(&mut head).unwrap();
+        let mut methods = vec![0u8; head[1] as usize];
+        stream.read_exact(&mut methods).unwrap();
+    }
+    fn socks_read_connect(stream: &mut TcpStream) -> u8 {
+        let mut head = [0u8; 4];
+        stream.read_exact(&mut head).unwrap();
+        let addr_len = match head[3] {
+            1 => 4,
+            4 => 16,
+            3 => {
+                let mut len = [0u8; 1];
+                stream.read_exact(&mut len).unwrap();
+                len[0] as usize
+            }
+            _ => 0,
+        };
+        let mut rest = vec![0u8; addr_len + 2];
+        stream.read_exact(&mut rest).unwrap();
+        head[3]
+    }
+    fn socks_opts(base: &str, userinfo: &str) -> DownloadOptions {
+        DownloadOptions {
+            proxy: Some(
+                ProxyConfig::parse(&format!("socks5://{userinfo}{}", &base["http://".len()..]))
+                    .unwrap(),
+            ),
+            ..DownloadOptions::default()
+        }
+    }
+
+    #[test]
+    fn socks5_error_paths() {
+        // Bad version, no acceptable method, unexpected method.
+        for reply in [[4u8, 0], [5, 0xff], [5, 0x01]] {
+            let base = serve_handler(move |mut stream| {
+                socks_read_greeting(&mut stream);
+                let _ = stream.write_all(&reply);
+            });
+            let err =
+                probe_with_options("http://example.com/f", &socks_opts(&base, "")).unwrap_err();
+            assert!(matches!(err, EngineError::Protocol(_)), "{reply:?}: {err}");
+        }
+        // Auth failure -> HTTP 407.
+        let base = serve_handler(|mut stream| {
+            socks_read_greeting(&mut stream);
+            let _ = stream.write_all(&[5, 2]);
+            let mut auth_head = [0u8; 2];
+            if stream.read_exact(&mut auth_head).is_ok() {
+                let mut rest = vec![0u8; auth_head[1] as usize + 1];
+                let _ = stream.read_exact(&mut rest);
+                let plen = *rest.last().unwrap() as usize;
+                let mut pass = vec![0u8; plen];
+                let _ = stream.read_exact(&mut pass);
+            }
+            let _ = stream.write_all(&[1, 1]);
+        });
+        let err =
+            probe_with_options("http://example.com/f", &socks_opts(&base, "u:p@")).unwrap_err();
+        assert!(
+            matches!(err, EngineError::Http { status: 407, .. }),
+            "{err}"
+        );
+        // Credentials longer than 255 bytes refused client-side.
+        let base = serve_handler(|mut stream| {
+            socks_read_greeting(&mut stream);
+            let _ = stream.write_all(&[5, 2]);
+            std::thread::sleep(Duration::from_millis(200));
+        });
+        let long_user = "u".repeat(256);
+        let err = probe_with_options(
+            "http://example.com/f",
+            &socks_opts(&base, &format!("{long_user}:p@")),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("credentials too long"), "{err}");
+        // Host name longer than 255 bytes refused client-side.
+        let base = serve_handler(|mut stream| {
+            socks_read_greeting(&mut stream);
+            let _ = stream.write_all(&[5, 0]);
+            std::thread::sleep(Duration::from_millis(200));
+        });
+        let long_host = format!("{}.com", "a".repeat(256));
+        let err = probe_with_options(&format!("http://{long_host}/f"), &socks_opts(&base, ""))
+            .unwrap_err();
+        assert!(err.to_string().contains("host name too long"), "{err}");
+        // Connect reply code != 0; bad bound address type; bad reply version.
+        for (name, reply) in [
+            ("refused", vec![5u8, 5, 0, 1, 127, 0, 0, 1, 0, 80]),
+            ("bad-atyp", vec![5u8, 0, 0, 9]),
+            ("bad-version", vec![4u8, 0, 0, 1, 127, 0, 0, 1, 0, 80]),
+        ] {
+            let base = serve_handler(move |mut stream| {
+                socks_read_greeting(&mut stream);
+                let _ = stream.write_all(&[5, 0]);
+                socks_read_connect(&mut stream);
+                let _ = stream.write_all(&reply);
+            });
+            let err =
+                probe_with_options("http://example.com/f", &socks_opts(&base, "")).unwrap_err();
+            assert!(matches!(err, EngineError::Protocol(_)), "{name}: {err}");
+        }
+    }
+
+    #[test]
+    fn socks5_success_bound_address_forms() {
+        // Domain-form bound address, then a plain HTTP HEAD response.
+        let base = serve_handler(|mut stream| {
+            socks_read_greeting(&mut stream);
+            let _ = stream.write_all(&[5, 0]);
+            assert_eq!(socks_read_connect(&mut stream), 3); // domain target
+            let _ = stream.write_all(&[5, 0, 0, 3, 3, b'a', b'b', b'c', 0, 80]);
+            let _ = read_http_head(&stream);
+            let _ = stream.write_all(&resp(200, &[("Content-Length", "0")], b""));
+        });
+        let probe = probe_with_options("http://example.com/f", &socks_opts(&base, "")).unwrap();
+        assert_eq!(probe.status, 200);
+        // IPv6 target + IPv6 bound address.
+        let base = serve_handler(|mut stream| {
+            socks_read_greeting(&mut stream);
+            let _ = stream.write_all(&[5, 0]);
+            assert_eq!(socks_read_connect(&mut stream), 4);
+            let mut reply = vec![5u8, 0, 0, 4];
+            reply.extend_from_slice(&[0u8; 16]);
+            reply.extend_from_slice(&[0, 80]);
+            let _ = stream.write_all(&reply);
+            let _ = read_http_head(&stream);
+            let _ = stream.write_all(&resp(200, &[("Content-Length", "0")], b""));
+        });
+        let probe = probe_with_options("http://[::1]:9/f", &socks_opts(&base, "")).unwrap();
+        assert_eq!(probe.status, 200);
+        // IPv4 target.
+        let base = serve_handler(|mut stream| {
+            socks_read_greeting(&mut stream);
+            let _ = stream.write_all(&[5, 0]);
+            assert_eq!(socks_read_connect(&mut stream), 1);
+            let _ = stream.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 80]);
+            let _ = read_http_head(&stream);
+            let _ = stream.write_all(&resp(200, &[("Content-Length", "0")], b""));
+        });
+        let probe = probe_with_options("http://127.0.0.1:9/f", &socks_opts(&base, "")).unwrap();
+        assert_eq!(probe.status, 200);
     }
 }

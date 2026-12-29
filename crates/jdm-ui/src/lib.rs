@@ -15,6 +15,7 @@
 //! and unit-tested everywhere.
 
 pub mod catalog;
+pub mod dialog_logic;
 pub mod engine_adapter;
 pub mod grabber;
 pub mod props;

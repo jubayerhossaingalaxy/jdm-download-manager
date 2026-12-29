@@ -737,7 +737,7 @@ unsafe fn build_options_page(page: HWND, index: usize, s: &UiSettings) {
             );
             label(
                 page,
-                "(Manual proxy is used for downloads. System proxy is saved but not resolved yet.)",
+                "(Manual or system proxy is used for downloads.)",
                 x,
                 132,
                 560,
@@ -860,6 +860,19 @@ unsafe fn read_options() -> UiSettings {
             "English".into()
         },
         check_updates: get_check(opt_ctrl(F_UPDATES)),
+        // Phase 4 fields are edited by their own catalog dialogs;
+        // Options must not reset them.
+        sound_on_complete: old.sound_on_complete,
+        sound_on_error: old.sound_on_error,
+        hotkey_add: old.hotkey_add.clone(),
+        hotkey_delete: old.hotkey_delete,
+        video_capture: old.video_capture,
+        video_min_mb: old.video_min_mb,
+        video_formats: old.video_formats.clone(),
+        timed_limit_enabled: old.timed_limit_enabled,
+        timed_limit_start: old.timed_limit_start,
+        timed_limit_stop: old.timed_limit_stop,
+        timed_limit_kbps: old.timed_limit_kbps,
     }
     .sanitized()
 }
@@ -1694,7 +1707,7 @@ pub unsafe fn show_generic(spec: GenericDialogSpec) -> GenericResult {
     let msg_h = if spec.message.is_empty() {
         0
     } else {
-        (msg_lines as i32 * 18 + 8).min(220)
+        (msg_lines as i32 * 18 + 8).min(340)
     };
     let height = 56 + msg_h + spec.fields.len() as i32 * 36 + 52;
     if let Ok(mut slot) = GENERIC_SPEC.lock() {
@@ -1756,8 +1769,13 @@ pub unsafe fn show_generic(spec: GenericDialogSpec) -> GenericResult {
         }
         y += 36;
     }
-    // Buttons right-aligned, spec order left-to-right.
-    let btn_w = 150;
+    // Buttons right-aligned, spec order left-to-right. Width shrinks
+    // so 4-button presets (#41/#71) still fit the 520px dialog.
+    let btn_w = if spec.buttons.len() > 3 {
+        (472 - (spec.buttons.len() as i32 - 1) * 8) / spec.buttons.len() as i32
+    } else {
+        150
+    };
     let total_w = spec.buttons.len() as i32 * (btn_w + 8) - 8;
     let mut x = (504 - total_w).max(16);
     let default_btn = spec
@@ -2008,7 +2026,7 @@ unsafe fn build_queue(hwnd: HWND) {
     edit(hwnd, &q.run_program, ID_QUEUE_PROGRAM, 176, 348, 340);
     label_h(
         hwnd,
-        "Start/stop times, days and parallel limit drive the scheduler immediately. Shutdown / run-program are saved choices: they will ask first with a cancellable countdown (later phase) — JDM never powers off silently.",
+        "Start/stop times, days and parallel limit drive the scheduler immediately. When the queue finishes, Run-program / Exit run at once; Shut down PC first shows a 30-second cancellable countdown — JDM never powers off silently.",
         18,
         390,
         520,
@@ -2628,4 +2646,257 @@ unsafe extern "system" fn grabber_proc(
         _ => dialog_tail(&GRAB_HWND, hwnd, msg, wparam, lparam)
             .unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam)),
     }
+}
+
+// ---------------------------------------------------------------------
+// Phase 4: queue on-complete execution helpers (#50/#51/#85/#86)
+// ---------------------------------------------------------------------
+
+const ID_COUNTDOWN_TEXT: usize = 7301;
+const ID_COUNTDOWN_NOW: usize = 7302;
+const ID_COUNTDOWN_CANCEL: usize = 7303;
+const COUNTDOWN_TIMER: usize = 9;
+
+static COUNTDOWN_OPEN: AtomicBool = AtomicBool::new(false);
+static COUNTDOWN_LEFT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+/// None = still counting, Some(true) = shut down now / time ran out,
+/// Some(false) = user cancelled (button, Esc, or closing the dialog).
+static COUNTDOWN_RESULT: Mutex<Option<bool>> = Mutex::new(None);
+
+pub fn countdown_open() -> bool {
+    COUNTDOWN_OPEN.load(Ordering::Relaxed)
+}
+
+/// #51 dedicated cancellable countdown. Returns true only when the
+/// user pressed "Shut down now" or let the full countdown run out;
+/// Cancel / Esc / closing the window all return false. The default
+/// focus is Cancel, so pressing Enter never shuts the PC down.
+/// Shutdown itself is `shutdown_pc`, called by the caller only on
+/// a true return — JDM never powers off silently.
+pub unsafe fn show_shutdown_countdown(seconds: u32) -> bool {
+    if COUNTDOWN_OPEN.swap(true, Ordering::Relaxed) {
+        return false;
+    }
+    register_dialog_class(w!("JDMShutdownCountdown"), Some(countdown_proc));
+    COUNTDOWN_LEFT.store(seconds as i32, Ordering::Relaxed);
+    if let Ok(mut slot) = COUNTDOWN_RESULT.lock() {
+        *slot = None;
+    }
+    let parent = MAIN_HWND();
+    let created = create_window_ex(
+        WINDOW_EX_STYLE(0),
+        w!("JDMShutdownCountdown"),
+        w!("Shutting Down"),
+        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        480,
+        210,
+        Some(parent),
+        None,
+        Some(hinstance()),
+        None,
+    );
+    let hwnd = match created {
+        Ok(h) => h,
+        Err(_) => {
+            COUNTDOWN_OPEN.store(false, Ordering::Relaxed);
+            return false;
+        }
+    };
+    ctrl(
+        hwnd,
+        w!("STATIC"),
+        &countdown_text(seconds as i32),
+        WINDOW_STYLE(0),
+        ID_COUNTDOWN_TEXT,
+        18,
+        18,
+        428,
+        64,
+    );
+    button(hwnd, "Shut down now", ID_COUNTDOWN_NOW, 128, 112, 150);
+    let cancel = ctrl(
+        hwnd,
+        w!("BUTTON"),
+        "Cancel shutdown",
+        WINDOW_STYLE(BS_DEFPUSHBUTTON as u32) | WS_TABSTOP,
+        ID_COUNTDOWN_CANCEL,
+        288,
+        112,
+        158,
+        30,
+    );
+    let _ = SetFocus(cancel);
+    let _ = SetForegroundWindow(hwnd);
+    SetTimer(hwnd, COUNTDOWN_TIMER, 1000, None);
+    if !parent.is_invalid() {
+        let _ = EnableWindow(parent, false);
+    }
+    // Modal loop, same pattern as show_generic.
+    let mut quit = false;
+    loop {
+        let done = COUNTDOWN_RESULT.lock().map(|r| r.is_some()).unwrap_or(true);
+        if done || !IsWindow(hwnd).as_bool() {
+            break;
+        }
+        let mut msg = MSG::default();
+        let got = GetMessageW(&mut msg, HWND::default(), 0, 0);
+        if got.0 == 0 {
+            quit = true;
+            break;
+        }
+        if got.0 == -1 {
+            break;
+        }
+        if !IsDialogMessageW(hwnd, &msg).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    let _ = KillTimer(hwnd, COUNTDOWN_TIMER);
+    if !parent.is_invalid() {
+        let _ = EnableWindow(parent, true);
+        let _ = SetForegroundWindow(parent);
+    }
+    if IsWindow(hwnd).as_bool() {
+        let _ = DestroyWindow(hwnd);
+    }
+    COUNTDOWN_OPEN.store(false, Ordering::Relaxed);
+    if quit {
+        PostQuitMessage(0);
+        return false; // app is quitting anyway; do not shut down
+    }
+    COUNTDOWN_RESULT
+        .lock()
+        .ok()
+        .and_then(|mut r| r.take())
+        .unwrap_or(false)
+}
+
+fn countdown_text(left: i32) -> String {
+    format!(
+        "The download queue has finished.\nJDM will shut down this PC in {left} second(s).\nPress Cancel shutdown to keep using the PC."
+    )
+}
+
+unsafe fn countdown_finish(hwnd: HWND, shut_down: bool) {
+    if let Ok(mut slot) = COUNTDOWN_RESULT.lock() {
+        if slot.is_none() {
+            *slot = Some(shut_down);
+        }
+    }
+    let _ = DestroyWindow(hwnd);
+}
+
+unsafe extern "system" fn countdown_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_TIMER => {
+            let left = COUNTDOWN_LEFT.fetch_sub(1, Ordering::Relaxed) - 1;
+            if left <= 0 {
+                countdown_finish(hwnd, true);
+            } else {
+                set_text(dlg_item(hwnd, ID_COUNTDOWN_TEXT), &countdown_text(left));
+            }
+            LRESULT(0)
+        }
+        WM_COMMAND => {
+            match wparam.0 & 0xffff {
+                ID_COUNTDOWN_NOW => countdown_finish(hwnd, true),
+                // Cancel button, and IDCANCEL (2) from Esc.
+                ID_COUNTDOWN_CANCEL | 2 => countdown_finish(hwnd, false),
+                // IDOK (1) from Enter = default button = Cancel.
+                1 => countdown_finish(hwnd, false),
+                _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            countdown_finish(hwnd, false);
+            LRESULT(0)
+        }
+        WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORBTN | WM_CTLCOLORLISTBOX => {
+            ctl_color(msg, wparam, lparam)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// #86: launch the queue-finish program via ShellExecute (handles
+/// .exe/.bat/shortcuts and quoted paths with arguments). Returns a
+/// human-readable result for the #50 dialog.
+pub unsafe fn run_program(command: &str) -> Result<String, String> {
+    let (program, args) = crate::dialog_logic::split_program_command(command)
+        .ok_or_else(|| "No program is configured in Queue Properties.".to_string())?;
+    let program_w = wide(&program);
+    let args_w = wide(&args);
+    let result = ShellExecuteW(
+        MAIN_HWND(),
+        w!("open"),
+        PCWSTR(program_w.as_ptr()),
+        if args.is_empty() {
+            PCWSTR::null()
+        } else {
+            PCWSTR(args_w.as_ptr())
+        },
+        PCWSTR::null(),
+        SW_SHOWNORMAL,
+    );
+    // ShellExecute returns a value > 32 on success (legacy HINSTANCE).
+    if result.0 as usize > 32 {
+        Ok(format!("Started: {command}"))
+    } else {
+        Err(format!(
+            "Windows could not start \"{program}\" (ShellExecute code {}). Check the path in Queue Properties.",
+            result.0 as usize
+        ))
+    }
+}
+
+/// #85: shut the PC down now. Only ever called after the user let
+/// the #51 countdown finish or pressed "Shut down now". Adjusts
+/// SeShutdownPrivilege on our own token first (required by
+/// ExitWindowsEx for a normal user session), then requests a
+/// shutdown that lets hung apps be forced after the system timeout
+/// (EWX_FORCEIFHUNG) instead of force-killing everything.
+pub unsafe fn shutdown_pc() -> Result<(), String> {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID};
+    use windows::Win32::Security::{
+        AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED,
+        TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Shutdown::{
+        ExitWindowsEx, EWX_FORCEIFHUNG, EWX_SHUTDOWN, SHUTDOWN_REASON,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let mut token = HANDLE::default();
+    OpenProcessToken(
+        GetCurrentProcess(),
+        TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+        &mut token,
+    )
+    .map_err(|e| format!("opening the process token failed: {e}"))?;
+    let privilege_name = wide("SeShutdownPrivilege");
+    let mut luid = LUID::default();
+    let lookup = LookupPrivilegeValueW(PCWSTR::null(), PCWSTR(privilege_name.as_ptr()), &mut luid);
+    let adjusted = lookup.and_then(|()| {
+        let privileges = TOKEN_PRIVILEGES {
+            PrivilegeCount: 1,
+            Privileges: [LUID_AND_ATTRIBUTES {
+                Luid: luid,
+                Attributes: SE_PRIVILEGE_ENABLED,
+            }],
+        };
+        AdjustTokenPrivileges(token, false, Some(&privileges), 0, None, None)
+    });
+    let _ = CloseHandle(token);
+    adjusted.map_err(|e| format!("enabling the shutdown privilege failed: {e}"))?;
+    ExitWindowsEx(EWX_SHUTDOWN | EWX_FORCEIFHUNG, SHUTDOWN_REASON(0))
+        .map_err(|e| format!("ExitWindowsEx failed: {e}"))
 }

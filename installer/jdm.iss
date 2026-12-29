@@ -1,14 +1,19 @@
-; JDM Inno Setup script -- Phase 3, v0.3.0
+; JDM Inno Setup script -- Phase 4, v0.4.0
 ; Compile on Windows with Inno Setup 6 (free):
 ;   installer\build.ps1            (recommended: builds + stages + hashes)
 ;   ISCC.exe installer\jdm.iss     (manual; needs dist\JDM.exe staged first)
-; Version can be overridden by build.ps1:  ISCC /DMyAppVersion=0.3.0 jdm.iss
+; Version can be overridden by build.ps1:  ISCC /DMyAppVersion=0.4.0 jdm.iss
 ; Unsigned build: Windows SmartScreen will warn (More info -> Run anyway).
 ; Clean-room: own name/icon/words; no IDM installer assets are used.
+; WinDivert driver files are vendor-staged under installer\vendor\windivert\
+; (official signed release only, never committed -- see that folder's
+; README.md). Absent vendor files = warning + app-only installer; the
+; extension + clipboard capture still work, network monitoring honestly
+; reports unavailable. build.ps1 -RequireWinDivert makes absence fatal.
 
 #define MyAppName "Jubayer Download Manager"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.3.0"
+  #define MyAppVersion "0.4.0"
 #endif
 #define MyAppPublisher "Jubayer Hossain"
 #define MyAppExeName "JDM.exe"
@@ -25,6 +30,27 @@
 #define HasFirefoxExt FileExists(ExtDistDir + "firefox\manifest.json")
 #define HasBrowser (HasMsgHost || HasChromeExt || HasFirefoxExt)
 
+; WinDivert vendor sets (installer\vendor\windivert\<arch>\). A set counts
+; only when BOTH the DLL and the signed .sys are staged; .cat/.inf are
+; optional include-if-provided files (upstream's install mechanism needs
+; only DLL + .sys beside the exe). License: first of LICENSE /
+; LICENSE.txt / WinDivert-license.txt in the vendor root.
+#define VendorDir AddBackslash(SourcePath) + "vendor\windivert\"
+#define HasWinDivertX64 (FileExists(VendorDir + "x64\WinDivert.dll") && FileExists(VendorDir + "x64\WinDivert64.sys"))
+#define HasWinDivertArm64 (FileExists(VendorDir + "arm64\WinDivert.dll") && FileExists(VendorDir + "arm64\WinDivertARM64.sys"))
+#define HasWinDivert (HasWinDivertX64 || HasWinDivertArm64)
+#define HasWinDivertX64Cat FileExists(VendorDir + "x64\WinDivert64.cat")
+#define HasWinDivertX64Inf FileExists(VendorDir + "x64\windivert64.inf")
+#define HasWinDivertArm64Cat FileExists(VendorDir + "arm64\WinDivertARM64.cat")
+#define HasWinDivertArm64Inf FileExists(VendorDir + "arm64\windivertarm64.inf")
+#if FileExists(VendorDir + "LICENSE")
+  #define WinDivertLicenseFile "LICENSE"
+#elif FileExists(VendorDir + "LICENSE.txt")
+  #define WinDivertLicenseFile "LICENSE.txt"
+#elif FileExists(VendorDir + "WinDivert-license.txt")
+  #define WinDivertLicenseFile "WinDivert-license.txt"
+#endif
+
 #if !FileExists(DistDir + "JDM.exe")
   #error dist\JDM.exe not found -- run installer\build.ps1 (or stage the exe) before compiling jdm.iss
 #endif
@@ -33,6 +59,18 @@
 #endif
 #if !HasChromeExt && !HasFirefoxExt
   #pragma warning "extension\dist not staged: installer will have no browser extension files"
+#endif
+#if !HasWinDivert
+  #pragma warning "WinDivert vendor files not staged (installer\vendor\windivert\): installer will have NO network-monitor driver; extension + clipboard capture still work. See installer\vendor\windivert\README.md"
+#endif
+#if (FileExists(VendorDir + "x64\WinDivert.dll") != FileExists(VendorDir + "x64\WinDivert64.sys"))
+  #pragma warning "WinDivert x64 set is partial (DLL and WinDivert64.sys must both be staged): x64 driver skipped"
+#endif
+#if (FileExists(VendorDir + "arm64\WinDivert.dll") != FileExists(VendorDir + "arm64\WinDivertARM64.sys"))
+  #pragma warning "WinDivert ARM64 set is partial (DLL and WinDivertARM64.sys must both be staged): ARM64 driver skipped"
+#endif
+#if HasWinDivert && !Defined(WinDivertLicenseFile)
+  #pragma warning "WinDivert driver staged but no LICENSE file in installer\vendor\windivert\: stage the upstream license before a release build (LGPLv3 option)"
 #endif
 
 [Setup]
@@ -87,6 +125,13 @@ Name: "custom"; Description: "Custom installation"; Flags: iscustom
 
 [Components]
 Name: "main"; Description: "{#MyAppName} (main program)"; Types: full compact custom; Flags: fixed
+#if HasWinDivert
+; Mandatory per owner decision, so fixed in every type -- but only present
+; at all when vendor files were staged (see warning above). If the driver
+; service fails at install time the install continues honestly (see
+; InstallWinDivertDriver in [Code]); extension + clipboard still work.
+Name: "driver"; Description: "Network monitor driver (WinDivert, signed)"; Types: full compact custom; Flags: fixed
+#endif
 #if HasBrowser
 Name: "browser"; Description: "Browser integration (Chrome / Edge / Firefox)"; Types: full custom
 #endif
@@ -119,6 +164,35 @@ Source: "..\extension\dist\chrome-edge\*"; DestDir: "{app}\extension\chrome-edge
 #endif
 #if HasFirefoxExt
 Source: "..\extension\dist\firefox\*"; DestDir: "{app}\extension\firefox"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: browser\extension
+#endif
+#if HasWinDivertX64
+; --- WinDivert x64 (only on x64 Windows; DLL + signed .sys beside JDM.exe,
+; exactly where jdm-netmon's LoadLibraryW and the driver service look) ---
+Source: "vendor\windivert\x64\WinDivert.dll"; DestDir: "{app}"; Flags: ignoreversion; Components: driver; Check: IsX64Windows
+Source: "vendor\windivert\x64\WinDivert64.sys"; DestDir: "{app}"; Flags: ignoreversion; Components: driver; Check: IsX64Windows
+#if HasWinDivertX64Cat
+Source: "vendor\windivert\x64\WinDivert64.cat"; DestDir: "{app}"; Flags: ignoreversion; Components: driver; Check: IsX64Windows
+#endif
+#if HasWinDivertX64Inf
+Source: "vendor\windivert\x64\windivert64.inf"; DestDir: "{app}"; Flags: ignoreversion; Components: driver; Check: IsX64Windows
+#endif
+#endif
+#if HasWinDivertArm64
+; --- WinDivert ARM64 (only on ARM64 Windows; needs the native ARM64 JDM
+; build to be loadable -- an emulated x64 JDM.exe cannot load this DLL,
+; and no x64 .sys can load in an ARM64 kernel. Honest fallback applies.) ---
+Source: "vendor\windivert\arm64\WinDivert.dll"; DestDir: "{app}"; Flags: ignoreversion; Components: driver; Check: IsArm64Windows
+Source: "vendor\windivert\arm64\WinDivertARM64.sys"; DestDir: "{app}"; Flags: ignoreversion; Components: driver; Check: IsArm64Windows
+#if HasWinDivertArm64Cat
+Source: "vendor\windivert\arm64\WinDivertARM64.cat"; DestDir: "{app}"; Flags: ignoreversion; Components: driver; Check: IsArm64Windows
+#endif
+#if HasWinDivertArm64Inf
+Source: "vendor\windivert\arm64\windivertarm64.inf"; DestDir: "{app}"; Flags: ignoreversion; Components: driver; Check: IsArm64Windows
+#endif
+#endif
+#if HasWinDivert && Defined(WinDivertLicenseFile)
+; Upstream license, verbatim, beside the driver (LGPLv3 option).
+Source: "vendor\windivert\{#WinDivertLicenseFile}"; DestDir: "{app}"; DestName: "WinDivert-license.txt"; Flags: ignoreversion; Components: driver
 #endif
 
 [Icons]
@@ -160,6 +234,105 @@ Type: filesandordirs; Name: "{app}\extension"
 Type: filesandordirs; Name: "{app}\native-host"
 
 [Code]
+// --- WinDivert driver service ---------------------------------------------
+// Architecture detection for the [Files] Check parameters and the service
+// registration below. The Inno Setup process itself is 32-bit, so on ARM64
+// Windows it runs emulated: PROCESSOR_ARCHITECTURE then reports the
+// emulated arch and PROCESSOR_ARCHITEW6432 reports the real one (ARM64).
+function IsArm64Windows: Boolean;
+begin
+  Result := (Uppercase(GetEnv('PROCESSOR_ARCHITEW6432')) = 'ARM64') or
+            (Uppercase(GetEnv('PROCESSOR_ARCHITECTURE')) = 'ARM64');
+end;
+
+function IsX64Windows: Boolean;
+begin
+  // ArchitecturesAllowed=x64compatible already excludes 32-bit Windows,
+  // so "not ARM64" here means native x64.
+  Result := not IsArm64Windows;
+end;
+
+function WinDivertSysPath: String;
+begin
+  if IsArm64Windows then
+    Result := ExpandConstant('{app}\WinDivertARM64.sys')
+  else
+    Result := ExpandConstant('{app}\WinDivert64.sys');
+end;
+
+// Register + validate the demand-start kernel service "WinDivert" (the
+// upstream-fixed service name) with sc.exe. Honest failure contract: any
+// failure is logged, shown once as a warning (never in silent mode), and
+// installation CONTINUES -- browser extension + clipboard capture keep
+// working and jdm-netmon reports DriverUnavailable. This procedure must
+// never abort the install or claim the driver works when it does not.
+procedure InstallWinDivertDriver;
+var
+  SysPath, ScExe: String;
+  ResultCode: Integer;
+  CreateOk, StartOk: Boolean;
+begin
+  SysPath := WinDivertSysPath;
+  if not FileExists(SysPath) then
+  begin
+    Log('JDM: WinDivert driver file not installed (' + SysPath +
+        '); network monitoring unavailable, extension + clipboard active');
+    Exit;
+  end;
+  ScExe := ExpandConstant('{sys}\sc.exe');
+  // Note the required space after each "key=" in sc.exe syntax.
+  CreateOk := Exec(ScExe,
+    'create WinDivert binPath= "' + SysPath +
+    '" type= kernel start= demand DisplayName= "WinDivert"',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  // 0 = created; 1073 = service already exists (e.g. another WinDivert
+  // app, or a repair install) -- reuse it, do not fight over it.
+  CreateOk := CreateOk and ((ResultCode = 0) or (ResultCode = 1073));
+  Log('JDM: sc create WinDivert -> ' + IntToStr(ResultCode));
+  StartOk := False;
+  if CreateOk then
+  begin
+    StartOk := Exec(ScExe, 'start WinDivert', '', SW_HIDE,
+      ewWaitUntilTerminated, ResultCode);
+    // 0 = started (validates the signed .sys loads); 1056 = already
+    // running. The driver may stop itself again when idle -- that is
+    // upstream's on-demand design, not a failure.
+    StartOk := StartOk and ((ResultCode = 0) or (ResultCode = 1056));
+    Log('JDM: sc start WinDivert -> ' + IntToStr(ResultCode));
+  end;
+  if not (CreateOk and StartOk) then
+  begin
+    Log('JDM: WinDivert driver service could not be installed/started; ' +
+        'continuing without network monitoring');
+    if not WizardSilent then
+      MsgBox('The WinDivert network-monitor driver could not be started.' +
+             #13#10 + 'JDM is installed and browser extension + clipboard ' +
+             'capture will work, but network monitoring will be ' +
+             'unavailable until the driver problem is fixed (for example ' +
+             'by repairing this installation as administrator).',
+             mbInformation, MB_OK);
+  end;
+end;
+
+// Stop + delete the driver service before uninstall removes its files.
+// Failures are logged and ignored (1062 = not started, 1060 = no such
+// service are both fine). The service name is shared with other WinDivert
+// apps; one of those re-installs it on its next elevated WinDivertOpen(),
+// per upstream's on-demand design.
+procedure RemoveWinDivertDriver;
+var
+  ScExe: String;
+  ResultCode: Integer;
+begin
+  ScExe := ExpandConstant('{sys}\sc.exe');
+  if Exec(ScExe, 'stop WinDivert', '', SW_HIDE, ewWaitUntilTerminated,
+          ResultCode) then
+    Log('JDM: sc stop WinDivert -> ' + IntToStr(ResultCode));
+  if Exec(ScExe, 'delete WinDivert', '', SW_HIDE, ewWaitUntilTerminated,
+          ResultCode) then
+    Log('JDM: sc delete WinDivert -> ' + IntToStr(ResultCode));
+end;
+
 // Rewrite the native-host JSON "path" from the placeholder default
 // (C:\Program Files\Jubayer Download Manager\jdm-msghost.exe, as shipped in
 // extension\native-host\*.json) to the actual install folder, JSON-escaped.
@@ -192,11 +365,18 @@ begin
       '{app}\native-host\com.jubayerhossain.jdm.chrome.json'));
     RewriteNativeHostJson(ExpandConstant(
       '{app}\native-host\com.jubayerhossain.jdm.firefox.json'));
+    // Files are in place; register/validate the driver service. Failure
+    // inside is honest and non-fatal by design (see procedure above).
+    InstallWinDivertDriver;
   end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
+  if CurUninstallStep = usUninstall then
+    // Before files are deleted: stop + delete the driver service so the
+    // .sys is not locked / left registered pointing at a removed folder.
+    RemoveWinDivertDriver;
   if CurUninstallStep = usPostUninstall then
   begin
     // Settings/history live in %APPDATA%\JDM, spool in %LOCALAPPDATA%\JDM.

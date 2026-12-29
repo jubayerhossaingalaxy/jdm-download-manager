@@ -50,16 +50,25 @@
 
 | ধাপ | কাজ |
 |---|---|
-| File বসানো | `WinDivert.dll`, `WinDivert64.sys` (x64) / `WinDivertARM64.sys` (ARM64), `.cat`, `.inf`, license |
-| Architecture বাছাই | PC অনুযায়ী ঠিক driver-ই বসবে |
-| Service তৈরি | Windows service হিসেবে নথি, দরকারে চালু (demand start) |
-| Signed driver | WinDivert-এর নিজের signature, Windows আটকাবে না |
-| যাচাই | Install শেষে driver চলছে কিনা পরীক্ষা, ফল log-এ |
-| ব্যর্থ হলে | সৎভাবে জানাবে, extension + clipboard capture তখনো চলবে |
+| File বসানো | x64: `WinDivert.dll` + `WinDivert64.sys`; ARM64: `WinDivert.dll` + `WinDivertARM64.sys`; upstream `LICENSE` → `{app}\WinDivert-license.txt`। `.cat`/`.inf` upstream-এর install পদ্ধতিতে লাগে না (শুধু DLL + `.sys` exe-র পাশে) — official release-এ থাকলে তবেই include হয়, বানানো/অন্য product থেকে নেওয়া নয় |
+| Vendor staging | `installer/vendor/windivert/{x64,arm64}/` + `LICENSE`; official signed release (2.2.2+, reqrypt.org) থেকে মানুষ নিজে stage করে, signature `Get-AuthenticodeSignature` দিয়ে যাচাই করে। Binary কখনো download/commit হয় না (`.gitignore` আটকায়)। পুরো নিয়ম: `installer/vendor/windivert/README.md` |
+| Vendor না থাকলে | Compile-time warning দিয়ে driver ছাড়া installer তৈরি হয় (চুপিচুপি নয়); release build-এ `build.ps1 -RequireWinDivert` দিলে সৎভাবে fail করে |
+| Architecture বাছাই | PC অনুযায়ী ঠিক set-ই বসবে (`IsX64Windows` / `IsArm64Windows` check; emulated installer process-এর জন্য `PROCESSOR_ARCHITEW6432` দেখা হয়) |
+| Service তৈরি | `sc.exe create WinDivert binPath= "{app}\WinDivert64.sys" type= kernel start= demand` (Pascal code, install-এর শেষে); আগে থেকে থাকলে (1073) সেটাই reuse |
+| Signed driver | WinDivert-এর নিজের signature; `.sys`/`.dll` বদলানো/rename-inside করা যাবে না, বদলালে signature ভাঙবে (Windows error 577) |
+| যাচাই | Install শেষে একবার `sc.exe start WinDivert` (0 = load হয়েছে, 1056 = আগে থেকেই চলছে), ফল installer log-এ। Idle হলে driver নিজে থেমে যাওয়া upstream-এর on-demand আচরণ, ব্যর্থতা নয় |
+| ব্যর্থ হলে | Log + সতর্কবার্তা (silent install-এ শুধু log), install চলতে থাকে — extension + clipboard capture তখনো চলবে, network monitoring সৎভাবে unavailable |
+| Uninstall | File মোছার আগে `sc.exe stop WinDivert` + `sc.exe delete WinDivert`; ব্যর্থতা log করে এড়িয়ে যাওয়া হয়। Service নাম upstream-এর fixed নাম, অন্য WinDivert app-এর সাথে shared হতে পারে — সেই app পরের elevated `WinDivertOpen()`-এ নিজেই আবার বসিয়ে নেয় |
 | Antivirus সতর্কতা | কিছু antivirus সন্দেহ করতে পারে — signed driver + About-এ credit |
-| License | LGPL মেনে bundle, `WinDivert-license.txt` সাথে |
+| License | Dual LGPLv3/GPLv2 থেকে LGPLv3 option; DLL dynamic load হয় বলে user বদলাতে পারে; license file driver-এর পাশেই থাকে |
+| ARM64 সতর্কতা | Emulated x64 JDM ARM64 DLL load করতে পারে না, x64 `.sys` ARM64 kernel-এ চলেই না — ARM64-তে driver capture-এর জন্য native ARM64 JDM installer লাগবে। Upstream 2.2 doc-এ ARM64 file-এর তালিকা নেই, তাই `WinDivertARM64.sys` নাম official ARM64 release দিয়ে মিলিয়ে দেখা বাকি (not verified) |
 
 > সিদ্ধান্ত (2026-12-29): WinDivert optional নয়, mandatory — install-এ admin এই কারণেই।
+> বাস্তবায়ন (Phase 4, v0.4.0, 2026-12-29): উপরের vendor packaging + conditional
+> `[Files]` + fixed `driver` component + `sc.exe` service install/uninstall
+> `installer/jdm.iss`-এ, vendor যাচাই `installer/build.ps1`-এ
+> (`-RequireWinDivert`)। Vendor binary এখনো staged নয়, আসল Windows-এ
+> compile/install/service-start যাচাই বাকি — Linux থেকে কোনোটাই প্রমাণিত নয়।
 
 ## 🟩 Browser Extension Registration
 

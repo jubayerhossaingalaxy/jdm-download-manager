@@ -500,3 +500,103 @@ mod tests3 {
         assert_eq!(unique_file_name("FILE.ZIP", &ex), "FILE (2).ZIP");
     }
 }
+
+#[cfg(test)]
+mod tests_cov {
+    use super::*;
+
+    #[test]
+    fn category_all_extensions_and_edges() {
+        for (name, cat) in [
+            ("a.pdf", "Documents"),
+            ("a.DOCX", "Documents"),
+            ("a.mp3", "Music"),
+            ("a.flac", "Music"),
+            ("a.tar.gz", "Compressed"),
+            ("a.msi", "Programs"),
+            ("a.webm", "Video"),
+            ("archive.", "General"),
+            (".zip", "Compressed"),
+            ("", "General"),
+            ("file.zip.backup", "General"),
+        ] {
+            assert_eq!(category_for_filename(name), cat, "{name}");
+        }
+        // Every seeded extension maps back to its own category.
+        for cat in Category::defaults() {
+            for ext in &cat.extensions {
+                assert_eq!(category_for_filename(&format!("x.{ext}")), cat.name);
+            }
+        }
+    }
+
+    #[test]
+    fn format_edges() {
+        assert_eq!(format_size(0), "0 B");
+        assert_eq!(format_size(1023), "1023 B");
+        assert_eq!(format_size(1024), "1.00 KB");
+        assert_eq!(format_size(1024 * 1024 * 1024), "1.00 GB");
+        assert_eq!(format_size(u64::MAX), "16384.00 PB"); // caps at PB
+        assert_eq!(format_speed(-5.0), "0 B/s");
+        assert_eq!(format_speed(512.0), "512 B/s");
+        assert_eq!(format_eta(0, 100.0), "0:00");
+        assert_eq!(format_eta(59, 1.0), "0:59");
+        assert_eq!(format_eta(61, 1.0), "1:01");
+        assert_eq!(format_eta(100, -1.0), "--:--");
+    }
+
+    #[test]
+    fn filename_and_percent_edges() {
+        assert_eq!(file_name_from_url("http://h"), "h");
+        assert_eq!(file_name_from_url("http://h/a/b.txt#frag"), "b.txt");
+        assert_eq!(file_name_from_url("http://h/%41%42.zip"), "AB.zip");
+        assert_eq!(file_name_from_url("http://h/bad%zz.zip"), "bad%zz.zip");
+        assert_eq!(file_name_from_url("http://h/trunc%2"), "trunc%2");
+        assert_eq!(file_name_from_url(""), "download.bin");
+        assert_eq!(file_name_from_url("http://h/?q=1"), "download.bin");
+    }
+
+    #[test]
+    fn item_percent_and_sanitize_unique_edges() {
+        let mut d = DownloadItem::new("http://h/a", "a", ".");
+        d.size = Some(0);
+        d.downloaded = 10;
+        assert_eq!(d.percent(), 0.0);
+        d.size = Some(100);
+        d.downloaded = 250;
+        assert_eq!(d.percent(), 100.0); // clamped
+        assert_eq!(sanitize_file_name(""), "download.bin");
+        assert_eq!(sanitize_file_name("   "), "download.bin");
+        assert_eq!(sanitize_file_name("lpt9"), "_lpt9");
+        assert_eq!(sanitize_file_name("com0.txt"), "com0.txt");
+        assert_eq!(sanitize_file_name("a\u{1}b\u{7f}c"), "a_b\u{7f}c");
+        assert_eq!(
+            sanitize_file_name("normal name (1).zip"),
+            "normal name (1).zip"
+        );
+        let ex = vec!["noext".to_string(), "noext (1)".to_string()];
+        assert_eq!(unique_file_name("noext", &ex), "noext (2)");
+        let ex = vec![".hidden".to_string()];
+        assert_eq!(unique_file_name(".hidden", &ex), ".hidden (1)");
+        assert_eq!(unique_file_name("x.zip", &[]), "x.zip");
+    }
+
+    #[test]
+    fn schedule_and_queue_edges() {
+        let s = Schedule {
+            start_minute_of_day: 0,
+            stop_minute_of_day: Some(0), // stop == start wraps: always active
+            days_mask: 0x7f,
+        };
+        assert!(s.is_active(0, 0) && s.is_active(6, 1439));
+        // weekday wraps modulo 7; empty mask never active.
+        assert!(s.is_active(7, 100));
+        let none = Schedule { days_mask: 0, ..s };
+        assert!(!none.is_active(0, 100));
+        let q = Queue {
+            name: "q".into(),
+            max_parallel: 0,
+        };
+        assert_eq!(q.slots_free(0), 0);
+    }
+}

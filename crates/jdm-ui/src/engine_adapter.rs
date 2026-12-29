@@ -138,15 +138,12 @@ impl EngineAdapterOptions {
 
     /// Settings the user set that cannot be enforced yet. Speed
     /// limit, manual proxy and site/proxy auth ARE passed into the
-    /// engine; system-proxy resolution and custom User-Agent have
+    /// engine; custom User-Agent has
     /// no engine field yet. Empty when everything configured is
     /// actually passed through.
     pub fn unenforced_warnings(&self, settings: &UiSettings) -> Vec<&'static str> {
         let mut warnings = Vec::new();
         match &self.proxy {
-            ProxyConfig::System => {
-                warnings.push("system proxy is saved but not resolved yet; downloading direct")
-            }
             ProxyConfig::None if settings.proxy_mode == 2 => {
                 warnings.push("manual proxy selected but no host entered; downloading direct")
             }

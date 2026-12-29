@@ -6,10 +6,11 @@
 //!
 //! Status meanings:
 //! - `Implemented`: a dedicated dialog/tab with working controls.
-//! - `Generic`: served by the generic builder preset below; the note
+//! - `Generic`: served by a generic-builder preset below; the note
 //!   says whether it is wired to a real action yet.
 //! - `Catalogued`: listed so nothing is forgotten; not built yet.
-//!   The note says what exists today (e.g. a saved-only setting).
+//!   Phase 4 brought this to zero: every dialog is at least a
+//!   preset, and most are wired (the note says which).
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DialogStatus {
@@ -34,7 +35,7 @@ pub struct CatalogEntry {
 }
 
 use DialogGroup::{Grabber, MainApp};
-use DialogStatus::{Catalogued as C, Generic as G, Implemented as I};
+use DialogStatus::{Generic as G, Implemented as I};
 
 const fn e(
     id: u16,
@@ -63,16 +64,34 @@ pub const CATALOG: [CatalogEntry; 110] = [
         I,
         "menu/toolbar/categories/table/status/tray",
     ),
-    e(2, "Column Chooser", MainApp, C, ""),
-    e(3, "Search Downloads", MainApp, C, ""),
+    e(
+        2,
+        "Column Chooser",
+        MainApp,
+        G,
+        "wired: View > Column Chooser, mask persisted ui.columns, widths applied",
+    ),
+    e(
+        3,
+        "Search Downloads",
+        MainApp,
+        G,
+        "wired: View > Search Downloads, filters name/url/category/status",
+    ),
     e(
         4,
         "Status Filter",
         MainApp,
-        C,
-        "category list filters by category/status groups only",
+        G,
+        "wired: View > Status Filter on the download list",
     ),
-    e(5, "Sort Options", MainApp, C, ""),
+    e(
+        5,
+        "Sort Options",
+        MainApp,
+        G,
+        "wired: View > Sort Options (queue/name/size/status/date/category)",
+    ),
     e(
         6,
         "Category Properties",
@@ -84,10 +103,16 @@ pub const CATALOG: [CatalogEntry; 110] = [
         7,
         "New Category",
         MainApp,
-        C,
-        "six built-in categories only",
+        G,
+        "wired: Downloads > New Category, custom list persisted + shown in left list",
     ),
-    e(8, "Rename Category", MainApp, C, ""),
+    e(
+        8,
+        "Rename Category",
+        MainApp,
+        G,
+        "wired: Downloads > Rename Category (custom categories; built-ins keep names)",
+    ),
     e(
         9,
         "Delete Category Confirm",
@@ -106,8 +131,8 @@ pub const CATALOG: [CatalogEntry; 110] = [
         11,
         "New Queue",
         MainApp,
-        C,
-        "single main queue; name is editable",
+        G,
+        "preset wired to Queue Properties; single main queue, no second queue yet",
     ),
     e(
         12,
@@ -137,7 +162,13 @@ pub const CATALOG: [CatalogEntry; 110] = [
         G,
         "same generic properties view",
     ),
-    e(16, "Move Download", MainApp, C, ""),
+    e(
+        16,
+        "Move Download",
+        MainApp,
+        G,
+        "wired: Tasks > Move Download, file moved + folder override persisted",
+    ),
     e(
         17,
         "Delete Download Choice",
@@ -163,19 +194,43 @@ pub const CATALOG: [CatalogEntry; 110] = [
         20,
         "Add Download Advanced",
         MainApp,
-        C,
-        "options defaults apply; no per-add advanced fields",
+        G,
+        "wired: Tasks > Add Download (Advanced): folder/category/connections/start",
     ),
-    e(21, "Batch Download Pattern", MainApp, C, ""),
-    e(22, "Batch Preview", MainApp, C, ""),
-    e(23, "Import URL List", MainApp, C, ""),
-    e(24, "Import/Export Selection", MainApp, C, ""),
+    e(
+        21,
+        "Batch Download Pattern",
+        MainApp,
+        G,
+        "wired: Tasks > Add Batch Download, [001-010] pattern expanded",
+    ),
+    e(
+        22,
+        "Batch Preview",
+        MainApp,
+        G,
+        "wired: preview list before a batch download is added",
+    ),
+    e(
+        23,
+        "Import URL List",
+        MainApp,
+        G,
+        "wired: Tasks > Import URL List from a text file, parse + dedupe",
+    ),
+    e(
+        24,
+        "Import/Export Selection",
+        MainApp,
+        G,
+        "wired: Tasks > Export/Import URL List (visible list to/from text file)",
+    ),
     e(
         25,
         "Clipboard Detected",
         MainApp,
         G,
-        "preset; clipboard watching not wired yet",
+        "wired: clipboard watcher prompts when a download link is copied",
     ),
     e(
         26,
@@ -188,8 +243,8 @@ pub const CATALOG: [CatalogEntry; 110] = [
         27,
         "Save Path Picker",
         MainApp,
-        C,
-        "folder typed in Options/Category Properties",
+        G,
+        "wired: Downloads > Save Path, typed folder persisted as default (no native picker yet)",
     ),
     e(
         28,
@@ -203,15 +258,15 @@ pub const CATALOG: [CatalogEntry; 110] = [
         30,
         "Category Picker",
         MainApp,
-        C,
-        "category auto-picked from extension",
+        G,
+        "wired: Tasks > Category Picker assigns selected download, persisted override",
     ),
     e(
         31,
         "Start Later Queue Picker",
         MainApp,
-        C,
-        "scheduler queue is the only queue",
+        G,
+        "wired: Tasks > Start Later, delay/time persisted, timer starts it",
     ),
     e(
         32,
@@ -227,7 +282,13 @@ pub const CATALOG: [CatalogEntry; 110] = [
         G,
         "wired on HTTP 407; proxy credentials passed to engine",
     ),
-    e(34, "Session Refresh", MainApp, C, ""),
+    e(
+        34,
+        "Session Refresh",
+        MainApp,
+        G,
+        "wired: Tasks > Refresh Session Link, new URL persisted + resume",
+    ),
     e(
         35,
         "Download Progress",
@@ -239,15 +300,15 @@ pub const CATALOG: [CatalogEntry; 110] = [
         36,
         "Segment Progress Detail",
         MainApp,
-        C,
-        "engine exposes no segment state to UI yet",
+        G,
+        "wired read-only: equal-share estimate; engine exposes no per-segment state yet",
     ),
     e(
         37,
         "Progress Speed Limit",
         MainApp,
-        C,
-        "global limit in Options, enforced by engine",
+        G,
+        "wired: Tasks > Speed Limit, persisted global cap for next start/resume",
     ),
     e(
         38,
@@ -274,8 +335,8 @@ pub const CATALOG: [CatalogEntry; 110] = [
         41,
         "Complete Actions",
         MainApp,
-        C,
-        "open folder from Progress dialog",
+        G,
+        "wired: Tasks > Complete Actions (open file/folder, delete from list)",
     ),
     e(
         42,
@@ -309,20 +370,26 @@ pub const CATALOG: [CatalogEntry; 110] = [
         G,
         "preset; no checksum feature yet",
     ),
-    e(50, "Post-Process Result", MainApp, C, ""),
+    e(
+        50,
+        "Post-Process Result",
+        MainApp,
+        G,
+        "wired: shown after queue Run-Program action with its result",
+    ),
     e(
         51,
         "Shutdown Countdown",
         MainApp,
-        G,
-        "preset; shutdown never runs without it (not wired)",
+        I,
+        "dedicated cancellable countdown dialog before any shutdown; Esc/X cancels",
     ),
     e(
         52,
         "Post-Download Action",
         MainApp,
         G,
-        "queue on-complete choice in Queue Properties",
+        "wired: queue on-complete choice executed when queue drains",
     ),
     e(53, "Options Shell", MainApp, I, "10-tab dialog"),
     e(
@@ -387,7 +454,7 @@ pub const CATALOG: [CatalogEntry; 110] = [
         "Connection and Proxy Settings",
         MainApp,
         I,
-        "manual proxy passed to engine; system proxy not resolved yet",
+        "manual + system proxy resolved by engine",
     ),
     e(64, "Proxy Edit", MainApp, I, "Proxy tab host/port/mode"),
     e(
@@ -409,8 +476,8 @@ pub const CATALOG: [CatalogEntry; 110] = [
         68,
         "Site Logins List",
         MainApp,
-        C,
-        "session-only credentials; nothing stored",
+        G,
+        "wired: Downloads > Site Logins, session hosts/users only, clear button",
     ),
     e(
         69,
@@ -430,8 +497,8 @@ pub const CATALOG: [CatalogEntry; 110] = [
         71,
         "Sounds and Events",
         MainApp,
-        C,
-        "checkbox persisted; no sound playback yet",
+        G,
+        "wired: Downloads > Sounds and Events, persisted + beep on complete/error",
     ),
     e(
         72,
@@ -445,18 +512,30 @@ pub const CATALOG: [CatalogEntry; 110] = [
         74,
         "Language Selection",
         MainApp,
-        C,
-        "choice persisted; translation pack pending",
+        G,
+        "wired: Downloads > Language, choice persisted; translation pack pending",
     ),
-    e(75, "Hotkey Settings", MainApp, C, "fixed Ctrl+N / Delete"),
+    e(
+        75,
+        "Hotkey Settings",
+        MainApp,
+        G,
+        "wired: Downloads > Hotkey Settings, Ctrl+letter + Delete toggle persisted",
+    ),
     e(
         76,
         "Clipboard Monitoring Settings",
         MainApp,
-        C,
-        "checkbox persisted; watcher not wired",
+        G,
+        "wired: Downloads > Clipboard Monitoring, persisted + timer watcher prompts on copied link",
     ),
-    e(77, "Video Capture Settings", MainApp, C, ""),
+    e(
+        77,
+        "Video Capture Settings",
+        MainApp,
+        G,
+        "wired: Downloads > Video Capture Settings persisted; browser overlay is extension unit",
+    ),
     e(
         78,
         "Advanced Settings",
@@ -498,25 +577,37 @@ pub const CATALOG: [CatalogEntry; 110] = [
         "Queue Completion Action",
         MainApp,
         I,
-        "choice persisted; shutdown/run execution pending countdown",
+        "choice persisted and executed on queue drain (countdown for shutdown)",
     ),
     e(
         85,
         "Shutdown Options",
         MainApp,
         G,
-        "choice in Queue Properties; countdown preset, not executed",
+        "wired: shutdown choice + dedicated countdown #51, never silent",
     ),
     e(
         86,
         "Run Program Action",
         MainApp,
         G,
-        "program path persisted; execution pending",
+        "wired: program launched on queue drain, result shown in #50",
     ),
-    e(87, "Queue Order", MainApp, C, ""),
+    e(
+        87,
+        "Queue Order",
+        MainApp,
+        G,
+        "wired: Downloads > Queue Order move up/down, order persisted + respected on start",
+    ),
     e(88, "Schedule Conflict", MainApp, G, "preset"),
-    e(89, "Timed Speed Limit", MainApp, C, ""),
+    e(
+        89,
+        "Timed Speed Limit",
+        MainApp,
+        G,
+        "wired: Downloads > Timed Speed Limit, window persisted, cap applied at download start",
+    ),
     e(
         90,
         "Queue Summary",
@@ -528,12 +619,30 @@ pub const CATALOG: [CatalogEntry; 110] = [
         91,
         "Video Download Panel",
         MainApp,
-        C,
-        "browser overlay, extension unit",
+        G,
+        "preset; browser overlay is the extension unit, settings in #77",
     ),
-    e(92, "Video Quality Picker", MainApp, C, ""),
-    e(93, "Audio/Video Track Picker", MainApp, C, ""),
-    e(94, "Subtitle Picker", MainApp, C, ""),
+    e(
+        92,
+        "Video Quality Picker",
+        MainApp,
+        G,
+        "preset + pure quality picker tested; no video source in desktop UI yet",
+    ),
+    e(
+        93,
+        "Audio/Video Track Picker",
+        MainApp,
+        G,
+        "preset + pure track picker tested; no video source in desktop UI yet",
+    ),
+    e(
+        94,
+        "Subtitle Picker",
+        MainApp,
+        G,
+        "preset + pure subtitle picker tested; no video source in desktop UI yet",
+    ),
     e(95, "Capture Exclusion Prompt", MainApp, G, "preset"),
     e(96, "Extension Repair", MainApp, G, "preset"),
     e(97, "Native Host Error", MainApp, G, "preset"),
@@ -748,8 +857,9 @@ pub fn properties(title: &str, fields: Vec<GenericField>) -> GenericDialogSpec {
     GenericDialogSpec::new(title, "", &["Close"]).with_fields(fields)
 }
 
-/// #51 — preset only; shutdown is never executed without this
-/// countdown, and the countdown itself is not wired yet.
+/// #51 text shared with the dedicated countdown dialog
+/// (`win::dialogs::show_shutdown_countdown`); shutdown is never
+/// executed without that cancellable countdown.
 pub fn shutdown_countdown(seconds: u32) -> GenericDialogSpec {
     GenericDialogSpec::new(
         "Shutting Down",
@@ -772,6 +882,429 @@ pub fn tips() -> GenericDialogSpec {
     )
 }
 
+// ---------------------------------------------------------------------
+// Phase 4 presets (#2-#5, #7, #8, #11, #16, #20-#24, #27, #30, #31,
+// #34, #36, #37, #41, #50, #68, #71, #74-#77, #87, #89, #91-#94).
+// Pure specs; win.rs wires the answers to real actions. Button
+// indices are documented per preset — index 0 is the main action
+// unless noted, and destructive defaults stay on Cancel.
+// ---------------------------------------------------------------------
+
+/// #2 — field: visible column names. Buttons: 0 Apply, 1 Show all, 2 Cancel.
+pub fn column_chooser(current_text: &str) -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Column Chooser",
+        "Type the columns to show, separated by commas.\nAvailable: File Name, Q, Size, Status, Time Left, Transfer Rate, Last Try, Description.\nFile Name always stays visible.",
+        &["Apply", "Show all", "Cancel"],
+    )
+    .with_fields(vec![GenericField::new("Columns:", current_text)])
+}
+
+/// #3 — field: search text. Buttons: 0 Search, 1 Clear, 2 Cancel.
+pub fn search_downloads(current: &str) -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Search Downloads",
+        "Show only downloads whose name, address, category or status contains this text.",
+        &["Search", "Clear search", "Cancel"],
+    )
+    .with_fields(vec![GenericField::new("Search:", current)])
+}
+
+/// #4 — field: status name. Buttons: 0 Apply, 1 Show all, 2 Cancel.
+pub fn status_filter(current: &str) -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Status Filter",
+        "Show only downloads with this status:\nall, unfinished, finished, queued, downloading, paused, complete, error, stopped.",
+        &["Apply", "Show all", "Cancel"],
+    )
+    .with_fields(vec![GenericField::new("Status:", current)])
+}
+
+/// #5 — fields: sort key, direction. Buttons: 0 Apply, 1 Cancel.
+pub fn sort_options(key: &str, direction: &str) -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Sort Options",
+        "Sort the download list by: queue, name, size, status, date or category.\nDirection: asc or desc. Queue order is your manual order (Downloads > Queue Order).",
+        &["Apply", "Cancel"],
+    )
+    .with_fields(vec![
+        GenericField::new("Sort by:", key),
+        GenericField::new("Direction:", direction),
+    ])
+}
+
+/// #7 — field: new category name. Buttons: 0 Create, 1 Cancel.
+pub fn new_category() -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "New Category",
+        "Create your own category. It appears in the left list, and you can file downloads into it with Tasks > Category Picker.",
+        &["Create", "Cancel"],
+    )
+    .with_fields(vec![GenericField::new("Name:", "")])
+}
+
+/// #8 — fields: current (custom) name, new name. Buttons: 0 Rename, 1 Cancel.
+pub fn rename_category(current: &str, customs: &[String]) -> GenericDialogSpec {
+    let list = if customs.is_empty() {
+        "You have no custom categories yet (Downloads > New Category).".to_string()
+    } else {
+        format!("Your categories: {}.", customs.join(", "))
+    };
+    GenericDialogSpec::new(
+        "Rename Category",
+        &format!("Only categories you created can be renamed; the built-in ones keep their names.\n{list}"),
+        &["Rename", "Cancel"],
+    )
+    .with_fields(vec![
+        GenericField::new("Current:", current),
+        GenericField::new("New name:", ""),
+    ])
+}
+
+/// #11 — preset: JDM has one main queue in this phase.
+/// Buttons: 0 Open Queue Properties, 1 Cancel.
+pub fn new_queue() -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "New Queue",
+        "JDM currently runs one main queue, so a second queue cannot be created yet.\nYou can rename the main queue and set its schedule, parallel limit and finish action in Queue Properties.",
+        &["Queue Properties", "Cancel"],
+    )
+}
+
+/// #16 — field: destination folder. Buttons: 0 Move, 1 Cancel.
+pub fn move_download(file_name: &str, current_folder: &str) -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Move Download",
+        &format!("Move \"{file_name}\" to another folder. The file on disk is moved too (if it exists), and Resume will continue it there."),
+        &["Move", "Cancel"],
+    )
+    .with_fields(vec![GenericField::new("Folder:", current_folder)])
+}
+
+/// #20 — fields: URL, folder, category, connections, description.
+/// Buttons: 0 Download now, 1 Start later (queue), 2 Cancel.
+/// Empty folder/category/connections = defaults.
+pub fn add_download_advanced() -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Add Download (Advanced)",
+        "Leave folder, category or connections empty to use your defaults.\n\"Add to queue\" saves the download without starting it; start it later with Resume, the Scheduler, or Tasks > Start Later.",
+        &["Download now", "Add to queue", "Cancel"],
+    )
+    .with_fields(vec![
+        GenericField::new("URL:", ""),
+        GenericField::new("Folder:", ""),
+        GenericField::new("Category:", ""),
+        GenericField::new("Connections:", ""),
+        GenericField::new("Description:", ""),
+    ])
+}
+
+/// #21 — field: batch pattern. Buttons: 0 Preview, 1 Cancel.
+pub fn batch_pattern() -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Batch Download",
+        "Write the address with a number range in brackets, for example:\nhttps://example.com/file[001-010].zip\nThat makes file001.zip up to file010.zip (max 500 at a time). You will see a preview before anything is added.",
+        &["Preview", "Cancel"],
+    )
+    .with_fields(vec![GenericField::new("Address:", "https://")])
+}
+
+/// #22 — preview list. Buttons: 0 Download all, 1 Add to queue, 2 Cancel (default).
+pub fn batch_preview(urls: &[String]) -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Batch Preview",
+        &format!(
+            "{} address(es) will be added:\n{}",
+            urls.len(),
+            crate::dialog_logic::batch_preview_text(urls, 12)
+        ),
+        &["Download all", "Add to queue", "Cancel"],
+    )
+    .with_default(2)
+}
+
+/// #23 — field: text-file path. Buttons: 0 Import, 1 Cancel.
+pub fn import_url_list() -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Import URL List",
+        "Type the path of a text file with one download address per line.\nBlank lines and lines starting with # are skipped; duplicates are removed. Imported downloads are added to the queue, not started.",
+        &["Import", "Cancel"],
+    )
+    .with_fields(vec![GenericField::new("File:", "")])
+}
+
+/// #24 — field: text-file path. Buttons: 0 Export visible list, 1 Import, 2 Cancel.
+pub fn import_export_selection() -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Import / Export List",
+        "Export writes the addresses currently shown in the list to a text file (one per line). Import reads such a file back into the queue.",
+        &["Export list", "Import list", "Cancel"],
+    )
+    .with_fields(vec![GenericField::new("File:", "")])
+}
+
+/// #25 — clipboard link detected. Buttons: 0 Download, 1 Ignore (default).
+pub fn clipboard_detected(url: &str) -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Download Link Copied",
+        &format!("You copied a download address:\n{url}\n\nDownload it with JDM? (Turn this off in Downloads > Clipboard Monitoring.)"),
+        &["Download", "Ignore"],
+    )
+    .with_default(1)
+}
+
+/// #27 — field: default save folder. Buttons: 0 Save, 1 Use default, 2 Cancel.
+pub fn save_path_picker(current: &str) -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Save Path",
+        "Default folder for new downloads (category folders still win for their types).\nType the full path; the folder is created if it does not exist.",
+        &["Save", "Use default", "Cancel"],
+    )
+    .with_fields(vec![GenericField::new("Folder:", current)])
+}
+
+/// #30 — field: category name. Buttons: 0 Assign, 1 Cancel.
+pub fn category_picker(file_name: &str, current: &str, available: &[String]) -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Category Picker",
+        &format!(
+            "File \"{file_name}\" into a category.\nAvailable: {}.",
+            available.join(", ")
+        ),
+        &["Assign", "Cancel"],
+    )
+    .with_fields(vec![GenericField::new("Category:", current)])
+}
+
+/// #31 — field: delay minutes or HH:MM. Buttons: 0 Schedule, 1 Cancel.
+pub fn start_later(file_name: &str) -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Start Later",
+        &format!("Start \"{file_name}\" later. Enter minutes from now (for example 30) or a clock time (for example 02:30; tomorrow if that time already passed today)."),
+        &["Schedule", "Cancel"],
+    )
+    .with_fields(vec![GenericField::new("Start in/at:", "30")])
+}
+
+/// #34 — field: fresh URL. Buttons: 0 Use new link + Resume, 1 Cancel.
+pub fn session_refresh(file_name: &str, old_url: &str) -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Refresh Session Link",
+        &format!("Some sites give links that expire. Paste a fresh link for \"{file_name}\" and JDM will continue the same download from it.\nOld address: {old_url}"),
+        &["Use new link", "Cancel"],
+    )
+    .with_fields(vec![GenericField::new("New URL:", "")])
+}
+
+/// #36 — read-only segment estimate lines. Buttons: 0 Close.
+pub fn segment_detail(file_name: &str, lines: &[String]) -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Segment Progress",
+        &format!(
+            "\"{file_name}\" — per-connection progress.\nThe engine does not report live per-segment state yet, so this is an equal-share estimate across connections, not measured segment data.\n{}",
+            lines.join("\n")
+        ),
+        &["Close"],
+    )
+}
+
+/// #37 — field: KB/s. Buttons: 0 Apply, 1 Unlimited, 2 Cancel.
+pub fn progress_speed_limit(current_kbps: u32) -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Speed Limit",
+        "Limit total download speed (KB/s, 0 = unlimited).\nApplies to downloads started or resumed after this change; running downloads keep the limit they started with.",
+        &["Apply", "Unlimited", "Cancel"],
+    )
+    .with_fields(vec![GenericField::new(
+        "Limit KB/s:",
+        &current_kbps.to_string(),
+    )])
+}
+
+/// #41 — Buttons: 0 Open file, 1 Open folder, 2 Delete from list, 3 Close.
+pub fn complete_actions(file_name: &str) -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Download Complete",
+        &format!("\"{file_name}\" is finished. What next?"),
+        &["Open file", "Open folder", "Delete from list", "Close"],
+    )
+    .with_default(3)
+}
+
+/// #50 — result of a post-download action (queue Run-Program).
+/// Buttons: 0 Close.
+pub fn post_process_result(action: &str, ok: bool, detail: &str) -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        if ok {
+            "Post-Download Action Done"
+        } else {
+            "Post-Download Action Failed"
+        },
+        &format!("{action}\n{detail}"),
+        &["Close"],
+    )
+}
+
+/// #68 — session logins list. Buttons: 0 Clear session logins, 1 Close (default).
+pub fn site_logins(list_text: &str) -> GenericDialogSpec {
+    GenericDialogSpec::new("Site Logins", list_text, &["Clear logins", "Close"]).with_default(1)
+}
+
+/// #71 — Buttons: 0 Sounds on, 1 Sounds off, 2 Test sound, 3 Close.
+/// Fields: complete yes/no, error yes/no (read when Sounds on/off pressed).
+pub fn sounds_and_events(master: bool, on_complete: bool, on_error: bool) -> GenericDialogSpec {
+    let yn = |v: bool| if v { "yes" } else { "no" };
+    GenericDialogSpec::new(
+        "Sounds and Events",
+        &format!(
+            "Sounds are currently {}. A short beep plays when a download completes, fails, or the queue finishes.\nSet the per-event choices below (yes/no), then press Sounds on or Sounds off to save.",
+            if master { "ON" } else { "OFF" }
+        ),
+        &["Sounds on", "Sounds off", "Test sound", "Close"],
+    )
+    .with_fields(vec![
+        GenericField::new("On complete:", yn(on_complete)),
+        GenericField::new("On error:", yn(on_error)),
+    ])
+    .with_default(3)
+}
+
+/// #74 — Buttons: 0 English, 1 বাংলা, 2 Cancel.
+pub fn language_selection(current: &str) -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Language",
+        &format!("Current language: {current}.\nYour choice is saved now; the interface translation arrives with the language pack."),
+        &["English", "বাংলা", "Cancel"],
+    )
+    .with_default(2)
+}
+
+/// #75 — fields: add-download letter, delete yes/no.
+/// Buttons: 0 Save, 1 Cancel.
+pub fn hotkey_settings(add_letter: &str, delete_enabled: bool) -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Hotkey Settings",
+        "Add-download hotkey is Ctrl + one letter (A-Z).\nDelete key removes the selected download (with the usual confirmation) when enabled.",
+        &["Save", "Cancel"],
+    )
+    .with_fields(vec![
+        GenericField::new("Ctrl +", add_letter),
+        GenericField::new(
+            "Delete key:",
+            if delete_enabled { "yes" } else { "no" },
+        ),
+    ])
+}
+
+/// #76 — Buttons: 0 Watch clipboard, 1 Stop watching, 2 Cancel.
+pub fn clipboard_settings(watching: bool) -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Clipboard Monitoring",
+        &format!(
+            "Clipboard watching is currently {}.\nWhen on, copying a download address (http/https/ftp link) makes JDM ask whether to download it. Nothing is downloaded without your click.",
+            if watching { "ON" } else { "OFF" }
+        ),
+        &["Watch clipboard", "Stop watching", "Cancel"],
+    )
+    .with_default(2)
+}
+
+/// #77 — fields: enabled yes/no, min size MB, formats.
+/// Buttons: 0 Save, 1 Cancel.
+pub fn video_capture_settings(enabled: bool, min_mb: u32, formats: &str) -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Video Capture Settings",
+        "Settings for the browser video-download panel (the panel itself comes with the browser extension).\nOnly videos at least this size, in these formats, will offer a download button.",
+        &["Save", "Cancel"],
+    )
+    .with_fields(vec![
+        GenericField::new("Enabled:", if enabled { "yes" } else { "no" }),
+        GenericField::new("Min size MB:", &min_mb.to_string()),
+        GenericField::new("Formats:", formats),
+    ])
+}
+
+/// #87 — Buttons: 0 Move up, 1 Move down, 2 Close.
+pub fn queue_order(file_name: &str, position: usize, total: usize) -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Queue Order",
+        &format!(
+            "\"{file_name}\" is number {} of {} in the queue.\nQueue order decides what Resume All and the Scheduler start first (with Sort = queue).",
+            position + 1,
+            total
+        ),
+        &["Move up", "Move down", "Close"],
+    )
+    .with_default(2)
+}
+
+/// #89 — fields: enabled yes/no, start HH:MM, stop HH:MM, limit KB/s.
+/// Buttons: 0 Save, 1 Cancel.
+pub fn timed_speed_limit(
+    enabled: bool,
+    start_hhmm: &str,
+    stop_hhmm: &str,
+    kbps: u32,
+) -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Timed Speed Limit",
+        "Cap download speed during a daily time window (for example 23:00 to 06:00; the window may pass midnight).\nApplies to downloads started inside the window.",
+        &["Save", "Cancel"],
+    )
+    .with_fields(vec![
+        GenericField::new("Enabled:", if enabled { "yes" } else { "no" }),
+        GenericField::new("From:", start_hhmm),
+        GenericField::new("To:", stop_hhmm),
+        GenericField::new("Limit KB/s:", &kbps.to_string()),
+    ])
+}
+
+/// #91 — preset: the panel lives in the browser extension.
+/// Buttons: 0 Video settings, 1 Close.
+pub fn video_download_panel() -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Video Download Panel",
+        "The video download button appears on web pages through the JDM browser extension, which is its own unit.\nYou can already set which videos it should offer (size and formats) in Video Capture Settings.",
+        &["Video settings", "Close"],
+    )
+    .with_default(1)
+}
+
+/// #92 — preset quality picker. Buttons: one per quality is not
+/// possible in the generic builder, so qualities are a field the
+/// extension will pre-fill; index 0 = Use best under cap, 1 = Cancel.
+pub fn video_quality_picker(qualities_text: &str, max_height: u32) -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Video Quality",
+        "Available qualities (label:bitrate-kbps). JDM picks the best one at or under your height cap.",
+        &["Use quality", "Cancel"],
+    )
+    .with_fields(vec![
+        GenericField::new("Qualities:", qualities_text),
+        GenericField::new("Max height:", &max_height.to_string()),
+    ])
+}
+
+/// #93 — preset track picker (extension feeds the track list).
+pub fn track_picker(tracks_text: &str) -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Audio / Video Tracks",
+        "Tracks for this video (id|kind|language|label, one per line in the extension).\nJDM defaults to the first video track plus the first audio track.",
+        &["Use defaults", "Cancel"],
+    )
+    .with_fields(vec![GenericField::new("Tracks:", tracks_text)])
+}
+
+/// #94 — preset subtitle picker (extension feeds the track list).
+pub fn subtitle_picker(preferred_language: &str) -> GenericDialogSpec {
+    GenericDialogSpec::new(
+        "Subtitles",
+        "Preferred subtitle language (for example bn or en). JDM picks a matching subtitle track when the video offers one.",
+        &["Save", "Cancel"],
+    )
+    .with_fields(vec![GenericField::new("Language:", preferred_language)])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -787,6 +1320,9 @@ mod tests {
         }
         let (implemented, generic, catalogued) = status_counts();
         assert_eq!(implemented + generic + catalogued, 110);
+        // Phase 4: zero Catalogued remaining. 37 dedicated (incl.
+        // the #51 shutdown countdown), 73 generic presets.
+        assert_eq!((implemented, generic, catalogued), (37, 73, 0));
         // Phase-3 deliverables must be marked implemented.
         for id in [6, 10, 107, 108, 109, 110] {
             assert_eq!(entry(id).unwrap().status, I, "#{id}");
@@ -808,5 +1344,62 @@ mod tests {
         assert!(auth_prompt("127.0.0.1", true).title.contains("Proxy"));
         assert_eq!(shutdown_countdown(30).default_button, 1);
         assert!(tips().message.contains("Grabber"));
+    }
+
+    #[test]
+    fn phase4_presets_exist_with_safe_defaults() {
+        // Every Phase-4 dialog has a real preset spec.
+        let specs = [
+            column_chooser("File Name"),
+            search_downloads(""),
+            status_filter("All"),
+            sort_options("queue", "asc"),
+            new_category(),
+            rename_category("", &[]),
+            new_queue(),
+            move_download("a.zip", "C:\\DL"),
+            add_download_advanced(),
+            batch_pattern(),
+            batch_preview(&["https://h/a.zip".into()]),
+            import_url_list(),
+            import_export_selection(),
+            clipboard_detected("https://h/a.zip"),
+            save_path_picker(""),
+            category_picker("a.zip", "General", &["General".into()]),
+            start_later("a.zip"),
+            session_refresh("a.zip", "https://h/old"),
+            segment_detail("a.zip", &["1: 0".into()]),
+            progress_speed_limit(0),
+            complete_actions("a.zip"),
+            post_process_result("Run program", true, "started"),
+            site_logins("none"),
+            sounds_and_events(true, true, true),
+            language_selection("English"),
+            hotkey_settings("N", true),
+            clipboard_settings(true),
+            video_capture_settings(true, 1, "mp4"),
+            queue_order("a.zip", 0, 3),
+            timed_speed_limit(false, "23:00", "06:00", 256),
+            video_download_panel(),
+            video_quality_picker("720p:2500", 720),
+            track_picker("v1|video||720p"),
+            subtitle_picker("bn"),
+        ];
+        assert_eq!(specs.len(), 34); // 33 Phase-4 + #25 clipboard prompt
+        for spec in &specs {
+            assert!(!spec.title.is_empty());
+            assert!(!spec.buttons.is_empty());
+            assert!(spec.default_button < spec.buttons.len(), "{}", spec.title);
+        }
+        // Destructive / surprising actions never default to firing.
+        assert_eq!(batch_preview(&[]).default_button, 2);
+        assert_eq!(clipboard_detected("https://h/a").default_button, 1);
+        assert_eq!(complete_actions("a.zip").default_button, 3);
+        assert_eq!(site_logins("x").default_button, 1);
+        assert_eq!(add_download_advanced().fields.len(), 5);
+        assert_eq!(
+            timed_speed_limit(false, "23:00", "06:00", 1).fields.len(),
+            4
+        );
     }
 }

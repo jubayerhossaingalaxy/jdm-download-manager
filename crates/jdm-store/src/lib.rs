@@ -227,3 +227,81 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod tests_cov {
+    use super::*;
+
+    #[test]
+    fn update_delete_missing_and_all_statuses() {
+        let store = Store::open_in_memory().unwrap();
+        // Updating/deleting a missing id is a no-op, not an error.
+        store
+            .update_progress(DownloadId(999), 10, DownloadStatus::Error)
+            .unwrap();
+        store.update_probe(DownloadId(999), None, false).unwrap();
+        assert!(!store.delete_download(DownloadId(-1)).unwrap());
+        assert!(store.list_downloads().unwrap().is_empty());
+
+        // Every status + None size round-trips; order is by id.
+        let mut ids = Vec::new();
+        for status in [
+            DownloadStatus::Queued,
+            DownloadStatus::Probing,
+            DownloadStatus::Downloading,
+            DownloadStatus::Paused,
+            DownloadStatus::Complete,
+            DownloadStatus::Error,
+            DownloadStatus::Stopped,
+        ] {
+            let mut item = DownloadItem::new("http://h/x.bin", "x.bin", "f");
+            item.status = status;
+            item.description = "desc; with 'quotes' ☃".into();
+            item.last_try_unix = -5;
+            ids.push(store.insert_download(&item).unwrap());
+        }
+        let list = store.list_downloads().unwrap();
+        assert_eq!(list.len(), 7);
+        assert!(list.iter().all(|i| i.size.is_none() && !i.resumable));
+        assert_eq!(list[3].status, DownloadStatus::Paused);
+        assert_eq!(list[0].description, "desc; with 'quotes' ☃");
+        assert_eq!(list[0].last_try_unix, -5);
+        // Probe can clear a size back to None.
+        store.update_probe(ids[0], Some(42), true).unwrap();
+        store.update_probe(ids[0], None, false).unwrap();
+        let list = store.list_downloads().unwrap();
+        assert!(list[0].size.is_none() && !list[0].resumable);
+        // Delete middle only.
+        assert!(store.delete_download(ids[3]).unwrap());
+        assert_eq!(store.list_downloads().unwrap().len(), 6);
+    }
+
+    #[test]
+    fn settings_edges_and_reopen_idempotent() {
+        let dir = std::env::temp_dir().join(format!("jdm-store-cov-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("nested/deep/jdm.db");
+        {
+            let store = Store::open(&path).unwrap();
+            store.set_setting("", "").unwrap();
+            store.set_setting("unicode☃", "মান").unwrap();
+            store.set_setting("unicode☃", "মান২").unwrap();
+            assert_eq!(store.get_setting("").unwrap().as_deref(), Some(""));
+            assert_eq!(
+                store.get_setting("unicode☃").unwrap().as_deref(),
+                Some("মান২")
+            );
+            assert_eq!(store.get_setting("missing").unwrap(), None);
+        }
+        // Reopen: migrations + category seeding are idempotent.
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.list_categories().unwrap().len(), 6);
+        assert_eq!(
+            store.get_setting("unicode☃").unwrap().as_deref(),
+            Some("মান২")
+        );
+        let general = &store.list_categories().unwrap()[0];
+        assert!(general.extensions.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -1,0 +1,8 @@
+# WinDivert vendor binaries: staged locally from the official signed
+# release, never committed (see windivert/README.md).
+*.dll
+*.sys
+*.cat
+*.inf
+*.lib
+*.exe

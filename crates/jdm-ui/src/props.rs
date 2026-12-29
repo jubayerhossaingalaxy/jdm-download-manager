@@ -12,9 +12,11 @@
 use crate::grabber::normalize_extensions;
 use crate::settings::SchedulerSettings;
 
-/// What happens when the queue finishes. Persisted choice; actually
-/// shutting down / running a program needs the cancellable countdown
-/// (Phase 5 inventory #51) and is NOT executed silently by this unit.
+/// What happens when the queue finishes. Executed by the main-window
+/// timer when the queue drains (see `dialog_logic::QueueDrainTracker`):
+/// RunProgram launches the configured program, ExitJdm quits, and
+/// ShutdownPc only after the cancellable countdown (#51) — never
+/// silently.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueueCompleteAction {
     Nothing = 0,

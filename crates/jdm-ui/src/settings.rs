@@ -97,6 +97,20 @@ pub struct UiSettings {
     pub dark_mode: bool,
     pub language: String,
     pub check_updates: bool,
+    // Phase 4 (#71 sounds, #75 hotkeys, #77 video, #89 timed limit).
+    // Edited via their catalog dialogs, not the Options tabs yet;
+    // read_options preserves them.
+    pub sound_on_complete: bool,
+    pub sound_on_error: bool,
+    pub hotkey_add: String, // one letter, used as Ctrl+<letter>
+    pub hotkey_delete: bool,
+    pub video_capture: bool,
+    pub video_min_mb: u32,
+    pub video_formats: String,
+    pub timed_limit_enabled: bool,
+    pub timed_limit_start: u16, // minute of day
+    pub timed_limit_stop: u16,
+    pub timed_limit_kbps: u32,
 }
 
 impl Default for UiSettings {
@@ -128,6 +142,17 @@ impl Default for UiSettings {
             dark_mode: false,
             language: "English".into(),
             check_updates: true,
+            sound_on_complete: true,
+            sound_on_error: true,
+            hotkey_add: "N".into(),
+            hotkey_delete: true,
+            video_capture: true,
+            video_min_mb: 1,
+            video_formats: "mp4 mkv webm mov".into(),
+            timed_limit_enabled: false,
+            timed_limit_start: 23 * 60,
+            timed_limit_stop: 6 * 60,
+            timed_limit_kbps: 256,
         }
     }
 }
@@ -142,6 +167,21 @@ impl UiSettings {
         self.proxy_mode = self.proxy_mode.min(2);
         self.connection_type = self.connection_type.min(2);
         self.proxy_port = self.proxy_port.clamp(1, 65535);
+        let hotkey = self.hotkey_add.trim().to_ascii_uppercase();
+        self.hotkey_add = if hotkey.len() == 1
+            && hotkey
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic())
+        {
+            hotkey
+        } else {
+            "N".into()
+        };
+        self.video_min_mb = self.video_min_mb.min(100_000);
+        self.timed_limit_start %= 1440;
+        self.timed_limit_stop %= 1440;
+        self.timed_limit_kbps = self.timed_limit_kbps.min(1_000_000);
         self
     }
 
@@ -174,6 +214,17 @@ impl UiSettings {
             ("ui.dark_mode", b(self.dark_mode)),
             ("ui.language", self.language.clone()),
             ("ui.check_updates", b(self.check_updates)),
+            ("ui.sound_on_complete", b(self.sound_on_complete)),
+            ("ui.sound_on_error", b(self.sound_on_error)),
+            ("ui.hotkey_add", self.hotkey_add.clone()),
+            ("ui.hotkey_delete", b(self.hotkey_delete)),
+            ("ui.video_capture", b(self.video_capture)),
+            ("ui.video_min_mb", self.video_min_mb.to_string()),
+            ("ui.video_formats", self.video_formats.clone()),
+            ("ui.timed_limit_enabled", b(self.timed_limit_enabled)),
+            ("ui.timed_limit_start", self.timed_limit_start.to_string()),
+            ("ui.timed_limit_stop", self.timed_limit_stop.to_string()),
+            ("ui.timed_limit_kbps", self.timed_limit_kbps.to_string()),
         ]
     }
 
@@ -213,6 +264,17 @@ impl UiSettings {
             dark_mode: b("ui.dark_mode", d.dark_mode),
             language: s("ui.language", &d.language),
             check_updates: b("ui.check_updates", d.check_updates),
+            sound_on_complete: b("ui.sound_on_complete", d.sound_on_complete),
+            sound_on_error: b("ui.sound_on_error", d.sound_on_error),
+            hotkey_add: s("ui.hotkey_add", &d.hotkey_add),
+            hotkey_delete: b("ui.hotkey_delete", d.hotkey_delete),
+            video_capture: b("ui.video_capture", d.video_capture),
+            video_min_mb: n("ui.video_min_mb", d.video_min_mb),
+            video_formats: s("ui.video_formats", &d.video_formats),
+            timed_limit_enabled: b("ui.timed_limit_enabled", d.timed_limit_enabled),
+            timed_limit_start: n("ui.timed_limit_start", u32::from(d.timed_limit_start)) as u16,
+            timed_limit_stop: n("ui.timed_limit_stop", u32::from(d.timed_limit_stop)) as u16,
+            timed_limit_kbps: n("ui.timed_limit_kbps", d.timed_limit_kbps),
         }
         .sanitized()
     }
@@ -227,9 +289,8 @@ pub struct SchedulerSettings {
     pub stop_minute: Option<u16>,
     pub days_mask: u8,
     pub max_parallel: u32,
-    /// Persisted only in this unit: actually shutting the PC down needs
-    /// the cancellable countdown dialog (Phase 5 inventory), so the UI
-    /// never powers off silently.
+    /// Honoured when the queue drains, but only through the
+    /// cancellable countdown dialog (#51) — never silently.
     pub shutdown_after_queue: bool,
 }
 

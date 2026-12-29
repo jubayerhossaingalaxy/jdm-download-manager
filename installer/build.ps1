@@ -10,23 +10,27 @@
        expects them. Optionally rebuild the browser extension (-BuildExtension).
     3. Find ISCC.exe (-IsccPath, $env:ISCC_PATH, PATH, standard Inno Setup 6
        install folders) and compile installer\jdm.iss with the version.
-    4. SHA-256 hash the result into dist\JDM-Setup.exe.sha256 and print
+    4. Check WinDivert vendor staging (installer\vendor\windivert\):
+       warn + continue without the driver by default, or fail loudly with
+       -RequireWinDivert. Driver binaries are never downloaded/committed.
+    5. SHA-256 hash the result into dist\JDM-Setup.exe.sha256 and print
        version + size + hash (installer filename is stable across versions).
   The build is unsigned; SmartScreen will warn (More info -> Run anyway).
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File installer\build.ps1
 .EXAMPLE
-  pwsh installer/build.ps1 -Version 0.3.0 -UseZigbuild
+  pwsh installer/build.ps1 -Version 0.4.0 -UseZigbuild
 .EXAMPLE
   pwsh installer/build.ps1 -SkipBuild   # dist\ already staged (CI artifact)
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "0.3.0",
+    [string]$Version = "0.4.0",
     [switch]$SkipBuild,
     [switch]$UseZigbuild,
     [string]$Target = "",          # default: native, or x86_64-pc-windows-gnu with -UseZigbuild
     [switch]$BuildExtension,
+    [switch]$RequireWinDivert,     # release builds: fail if vendor driver absent
     [string]$IsccPath = "",
     [string]$OutputDir = ""        # default: <repo>\dist
 )
@@ -37,7 +41,7 @@ if (Get-Variable PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyCo
 }
 
 if ($Version -notmatch '^\d+\.\d+\.\d+$') {
-    throw "Version must be three-part (e.g. 0.3.0), got: $Version"
+    throw "Version must be three-part (e.g. 0.4.0), got: $Version"
 }
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -103,6 +107,51 @@ foreach ($browser in @("chrome-edge", "firefox")) {
     if (-not (Test-Path -LiteralPath $manifest)) {
         Write-Warning "extension\dist\$browser not built: installer will ship without $browser extension files (use -BuildExtension)"
     }
+}
+
+# ---------------------------------------------------------------- WinDivert
+# Vendor files are staged by a human from the official signed release into
+# installer\vendor\windivert\<arch>\ (see that folder's README.md for the
+# exact layout); this script never downloads or commits driver binaries.
+# A set counts only with BOTH WinDivert.dll and the signed .sys; .cat/.inf
+# are optional include-if-provided files. Absent/partial = warning and the
+# installer ships without the driver (extension + clipboard still work),
+# unless -RequireWinDivert turns it into a loud failure for releases.
+$vendorDir = Join-Path $repoRoot "installer\vendor\windivert"
+$winDivertSets = @(
+    @{ Arch = "x64";   Sys = "WinDivert64.sys";    Optional = @("WinDivert64.cat", "windivert64.inf") },
+    @{ Arch = "arm64"; Sys = "WinDivertARM64.sys"; Optional = @("WinDivertARM64.cat", "windivertarm64.inf") }
+)
+$completeSets = @()
+foreach ($set in $winDivertSets) {
+    $dll = Join-Path $vendorDir "$($set.Arch)\WinDivert.dll"
+    $sys = Join-Path $vendorDir "$($set.Arch)\$($set.Sys)"
+    $hasDll = Test-Path -LiteralPath $dll
+    $hasSys = Test-Path -LiteralPath $sys
+    if ($hasDll -and $hasSys) {
+        $completeSets += $set.Arch
+        Write-Host "WinDivert $($set.Arch): staged (WinDivert.dll + $($set.Sys))"
+        foreach ($opt in $set.Optional) {
+            $optPath = Join-Path $vendorDir "$($set.Arch)\$opt"
+            if (Test-Path -LiteralPath $optPath) { Write-Host "WinDivert $($set.Arch): optional $opt staged, will be included" }
+        }
+    } elseif ($hasDll -or $hasSys) {
+        Write-Warning "WinDivert $($set.Arch) set is partial (need both WinDivert.dll and $($set.Sys)): $($set.Arch) driver will be skipped"
+    }
+}
+$licenseStaged = @("LICENSE", "LICENSE.txt", "WinDivert-license.txt") |
+    Where-Object { Test-Path -LiteralPath (Join-Path $vendorDir $_) } |
+    Select-Object -First 1
+if ($completeSets.Count -eq 0) {
+    $msg = "WinDivert vendor files not staged in installer\vendor\windivert\: installer will ship WITHOUT the network-monitor driver (extension + clipboard capture still work). Stage the official signed release per installer\vendor\windivert\README.md"
+    if ($RequireWinDivert) { throw "$msg [-RequireWinDivert]" }
+    Write-Warning $msg
+} elseif (-not $licenseStaged) {
+    $msg = "WinDivert driver staged but no LICENSE file in installer\vendor\windivert\: stage the upstream license (installed as WinDivert-license.txt)"
+    if ($RequireWinDivert) { throw "$msg [-RequireWinDivert]" }
+    Write-Warning $msg
+} elseif ($RequireWinDivert -and ($completeSets -notcontains "x64")) {
+    throw "WinDivert x64 set missing: this is the x64 installer, so -RequireWinDivert needs installer\vendor\windivert\x64\WinDivert.dll + WinDivert64.sys"
 }
 
 # ---------------------------------------------------------------- find ISCC
