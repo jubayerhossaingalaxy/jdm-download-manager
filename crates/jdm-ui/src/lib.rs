@@ -25,8 +25,12 @@ pub mod spool;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
-pub use win::{run, show_startup_error};
+pub use win::{install_crash_log, run, show_startup_error, startup_log};
 
+#[cfg(not(windows))]
+pub fn install_crash_log() {}
+#[cfg(not(windows))]
+pub fn startup_log(_stage: &str) {}
 #[cfg(not(windows))]
 pub fn run() -> Result<(), String> {
     Err("JDM UI runs on Windows only; core/engine/store are cross-platform".to_string())

@@ -259,3 +259,15 @@ never a Linux-only claim.
   + 7 extension Node tests pass, clippy Linux clean; Windows clippy
   blocked by missing mingw (zigbuild release compile clean). Real
   Windows runtime unverified.
+- v0.6.11 hotfix (2026-12-29, owner: "app open hoye auto close hoye
+  jai keno?"): single-instance second launch now polls for the
+  existing window and SHOWS it (SW_SHOW + SW_RESTORE; tray-hidden
+  window was left invisible so launch looked like auto-close), and
+  starts normally if the mutex holder never shows a window instead
+  of silently exiting. Panic hook writes crash.log and startup
+  breadcrumbs write startup.log (data folder + beside JDM.exe);
+  message-loop GetMessageW error/quit and WM_DESTROY are logged.
+  207 Rust tests + 7 extension Node tests pass, clippy Linux clean,
+  zigbuild x64/ARM64 release clean, package 185/190 extra 0.
+  Real Windows runtime unverified; owner test + startup.log if it
+  still closes.

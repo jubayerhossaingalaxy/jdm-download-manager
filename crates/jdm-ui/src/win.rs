@@ -516,6 +516,61 @@ pub(crate) fn save_scheduler(new: SchedulerSettings) {
     };
 }
 
+/// Append one timestamped line to a log in the JDM data folder and,
+/// as a fallback the owner can find easily, beside JDM.exe. Own
+/// stage names only — never URLs, cookies or download data.
+fn append_log(file: &str, line: &str) {
+    use std::io::Write as _;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut dirs = vec![data_dir()];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            dirs.push(dir.to_path_buf());
+        }
+    }
+    for dir in dirs {
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(file))
+        {
+            let _ = writeln!(f, "[unix {stamp}] v{} {line}", env!("CARGO_PKG_VERSION"));
+        }
+    }
+}
+
+/// Startup breadcrumb: the last line in startup.log names the stage
+/// the app reached, so an "opens then closes" report is diagnosable
+/// from the log alone.
+pub fn startup_log(stage: &str) {
+    append_log("startup.log", stage);
+}
+
+/// Panic hook: release builds use panic=abort, which used to make
+/// the window vanish with no trace. Record the panic (message +
+/// location) in crash.log before the abort.
+pub fn install_crash_log() {
+    std::panic::set_hook(Box::new(|info| {
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown".to_string());
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            s.to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "non-string panic payload".to_string()
+        };
+        append_log("crash.log", &format!("PANIC at {location}: {payload}"));
+        append_log("startup.log", &format!("PANIC at {location}: {payload}"));
+    }));
+}
+
 fn data_dir() -> PathBuf {
     if let Ok(appdata) = std::env::var("APPDATA") {
         PathBuf::from(appdata).join("JDM")
@@ -637,6 +692,7 @@ unsafe fn build_accelerators() -> HACCEL {
 }
 
 pub fn run() -> Result<(), String> {
+    startup_log("run: enter");
     unsafe {
         // R3 (BUG-UI-01, stage 1): declare system DPI awareness. The
         // process used to render at 96 DPI and be bitmap-stretched by
@@ -670,15 +726,32 @@ pub fn run() -> Result<(), String> {
         )
         .map_err(|e| format!("single-instance mutex: {e}"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            // Another JDM holds the mutex. It may still be starting
+            // (window not created yet) or hidden in the tray: poll
+            // briefly, then SHOW it (SW_SHOW unhides; SW_RESTORE
+            // alone left a tray-hidden window invisible, so the new
+            // launch looked like "opens then auto closes").
+            startup_log("run: another instance holds the mutex");
             let class = w!("JDMMainWindow");
-            if let Ok(existing) = FindWindowW(class, PCWSTR::null()) {
-                let _ = ShowWindow(existing, SW_RESTORE);
-                let _ = SetForegroundWindow(existing);
-                return Ok(());
+            for _ in 0..30 {
+                if let Ok(existing) = FindWindowW(class, PCWSTR::null()) {
+                    if !existing.is_invalid() {
+                        startup_log("run: showing existing window, exiting");
+                        let _ = ShowWindow(existing, SW_SHOW);
+                        let _ = ShowWindow(existing, SW_RESTORE);
+                        let _ = SetForegroundWindow(existing);
+                        return Ok(());
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            // Mutex left over (crashed run) but no window: start normally.
+            // Mutex held but no window ever appeared (hung/crashed
+            // holder): start normally instead of silently exiting.
+            startup_log("run: mutex held but no window; starting anyway");
         }
+        startup_log("run: opening store");
         let store = Store::open(&data_dir().join("jdm.db")).map_err(|e| e.to_string())?;
+        startup_log("run: store open");
         let ui_settings = UiSettings::from_lookup(|k| store.get_setting(k).ok().flatten());
         let start_with_windows = ui_settings.start_with_windows;
         let scheduler = SchedulerSettings::from_lookup(|k| store.get_setting(k).ok().flatten());
@@ -717,6 +790,7 @@ pub fn run() -> Result<(), String> {
         // may have moved since it was set). Best effort at startup.
         let _ = apply_autostart(start_with_windows);
         let _ = register_native_host();
+        startup_log("run: native host registered");
         app.refresh_items();
         let _ = STATE.set(app);
 
@@ -776,15 +850,27 @@ pub fn run() -> Result<(), String> {
             Some(WPARAM(ICON_SMALL as usize)),
             Some(LPARAM(icon.0 as isize)),
         );
+        startup_log("run: main window created");
         tray_add();
         apply_theme();
+        startup_log("run: tray + theme applied");
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = UpdateWindow(hwnd);
         let acc = build_accelerators();
         ACC_RAW.store(acc.0 as usize, Ordering::Relaxed);
 
+        startup_log("run: entering message loop");
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+        loop {
+            let got = GetMessageW(&mut msg, HWND::default(), 0, 0);
+            if got.0 == 0 {
+                startup_log(&format!("run: WM_QUIT wParam={}", msg.wParam.0));
+                break;
+            }
+            if got.0 == -1 {
+                startup_log("run: GetMessageW error, exiting loop");
+                break;
+            }
             // Modeless dialogs: Tab / Enter / Esc navigation.
             if dialogs::dialog_message(&msg) {
                 continue;
@@ -804,6 +890,7 @@ pub fn run() -> Result<(), String> {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        startup_log("run: message loop ended");
         Ok(())
     }
 }
@@ -2434,6 +2521,7 @@ unsafe fn draw_toolbar_button(lparam: LPARAM) -> LRESULT {
 }
 
 fn show_tip_of_day() {
+    startup_log("tip of the day: opening");
     let mut day = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| (d.as_secs() / 86_400) as usize)
@@ -2450,6 +2538,7 @@ fn show_tip_of_day() {
 }
 
 unsafe fn on_create(hwnd: HWND) {
+    startup_log("on_create: start");
     let hinstance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
     // Custom menu strip: native menu bar cannot be recoloured and
     // stayed white in dark mode (owner screenshot). Popup menus are
@@ -2572,6 +2661,7 @@ unsafe fn on_create(hwnd: HWND) {
     }
     layout(hwnd);
     refresh_table();
+    startup_log("on_create: done");
 }
 
 /// Reference layout (client px at 96 DPI, see the constants):
@@ -3571,6 +3661,10 @@ unsafe fn drain_spool() {
 }
 
 unsafe fn on_timer() {
+    static FIRST_TICK: AtomicBool = AtomicBool::new(true);
+    if FIRST_TICK.swap(false, Ordering::Relaxed) {
+        startup_log("on_timer: first tick");
+    }
     drain_spool();
     refresh_table();
     let app = state();
@@ -5798,6 +5892,7 @@ unsafe extern "system" fn wnd_proc(
             }
         }
         WM_DESTROY => {
+            startup_log("main window: WM_DESTROY");
             tray_remove();
             let _ = KillTimer(hwnd, TIMER_ID);
             PostQuitMessage(0);
