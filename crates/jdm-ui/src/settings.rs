@@ -156,6 +156,8 @@ pub struct UiSettings {
     pub capture_chrome: bool,
     pub capture_edge: bool,
     pub capture_firefox: bool,
+    /// First-run browser-extension install dialog already shown.
+    pub browser_prompt_done: bool,
     // Notifications / Appearance / Advanced
     pub toast_on_complete: bool,
     pub toast_on_error: bool,
@@ -211,6 +213,7 @@ impl Default for UiSettings {
             capture_chrome: true,
             capture_edge: true,
             capture_firefox: true,
+            browser_prompt_done: false,
             toast_on_complete: true,
             toast_on_error: true,
             dark_mode: true, // dark default, matches owner reference
@@ -290,6 +293,7 @@ impl UiSettings {
             ("ui.capture_chrome", b(self.capture_chrome)),
             ("ui.capture_edge", b(self.capture_edge)),
             ("ui.capture_firefox", b(self.capture_firefox)),
+            ("ui.browser_prompt_done", b(self.browser_prompt_done)),
             ("ui.toast_on_complete", b(self.toast_on_complete)),
             ("ui.toast_on_error", b(self.toast_on_error)),
             ("ui.dark_mode", b(self.dark_mode)),
@@ -344,6 +348,7 @@ impl UiSettings {
             capture_chrome: b("ui.capture_chrome", d.capture_chrome),
             capture_edge: b("ui.capture_edge", d.capture_edge),
             capture_firefox: b("ui.capture_firefox", d.capture_firefox),
+            browser_prompt_done: b("ui.browser_prompt_done", d.browser_prompt_done),
             toast_on_complete: b("ui.toast_on_complete", d.toast_on_complete),
             toast_on_error: b("ui.toast_on_error", d.toast_on_error),
             dark_mode: b("ui.dark_mode", d.dark_mode),

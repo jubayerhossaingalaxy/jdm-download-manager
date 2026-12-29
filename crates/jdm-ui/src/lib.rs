@@ -14,6 +14,7 @@
 //! settings/scheduler/registration model (`settings`) is cross-platform
 //! and unit-tested everywhere.
 
+pub mod browser_detect;
 pub mod catalog;
 pub mod dialog_logic;
 pub mod engine_adapter;

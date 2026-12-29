@@ -655,6 +655,10 @@ fn seed_state_data_files() {
             ScheduleState::default().generate(),
         ),
         (
+            dir.join("browser-integration.txt"),
+            crate::browser_detect::BrowserIntegrationState::default().generate(),
+        ),
+        (
             dir.join("jdm_proxy.pac"),
             generate_pac(&[], &ProxyAction::Direct),
         ),
@@ -718,6 +722,18 @@ pub(crate) fn register_native_host() -> Result<(), String> {
             r"Software\Mozilla\NativeMessagingHosts\com.jubayerhossain.jdm",
             &firefox_path,
         ),
+        (
+            r"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.jubayerhossain.jdm",
+            &chrome_path,
+        ),
+        (
+            r"Software\Opera Software\Opera Stable\NativeMessagingHosts\com.jubayerhossain.jdm",
+            &chrome_path,
+        ),
+        (
+            r"Software\Opera Software\NativeMessagingHosts\com.jubayerhossain.jdm",
+            &chrome_path,
+        ),
     ];
     for (subkey, manifest) in entries {
         unsafe {
@@ -748,6 +764,116 @@ pub(crate) fn register_native_host() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Read an App Paths registry value (HKCU first, then HKLM):
+/// `Software\Microsoft\Windows\CurrentVersion\App Paths\<exe>`.
+fn registry_app_path(exe_name: &str) -> Option<PathBuf> {
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+        KEY_READ, REG_VALUE_TYPE,
+    };
+    let subkey = format!(r"Software\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}");
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        unsafe {
+            let sub = wide(&subkey);
+            let mut key = HKEY::default();
+            if RegOpenKeyExW(root, PCWSTR(sub.as_ptr()), 0, KEY_READ, &mut key).0 != 0 {
+                continue;
+            }
+            let mut buf = [0u16; 1024];
+            let mut len = (buf.len() * 2) as u32;
+            let mut ty = REG_VALUE_TYPE::default();
+            let st = RegQueryValueExW(
+                key,
+                PCWSTR::null(),
+                None,
+                Some(&mut ty),
+                Some(buf.as_mut_ptr() as *mut u8),
+                Some(&mut len),
+            );
+            let _ = RegCloseKey(key);
+            if st.0 == 0 && len >= 2 {
+                let units = &buf[..(len as usize / 2)];
+                let text = String::from_utf16_lossy(units)
+                    .trim_end_matches('\0')
+                    .trim_matches('"')
+                    .to_string();
+                if !text.is_empty() {
+                    return Some(PathBuf::from(text));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Auto-detect installed browsers (registry App Paths + known
+/// install folders under Program Files / LOCALAPPDATA).
+pub(crate) fn detect_browsers() -> Vec<crate::browser_detect::DetectedBrowser> {
+    let roots: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .map(PathBuf::from)
+        .collect();
+    crate::browser_detect::detect(&roots, registry_app_path, |p| p.exists())
+}
+
+fn browser_state_path() -> PathBuf {
+    data_dir().join("browser-integration.txt")
+}
+
+fn load_browser_state() -> crate::browser_detect::BrowserIntegrationState {
+    std::fs::read_to_string(browser_state_path())
+        .map(|t| crate::browser_detect::BrowserIntegrationState::parse(&t))
+        .unwrap_or_default()
+}
+
+fn save_browser_state(state: &crate::browser_detect::BrowserIntegrationState) {
+    let _ = std::fs::create_dir_all(data_dir());
+    let _ = std::fs::write(browser_state_path(), state.generate());
+}
+
+/// First run (once): detect browsers, register the native host
+/// (already done at startup for Chrome/Edge/Firefox/Brave/Opera),
+/// and ask the user to install the extension in each detected
+/// browser. Guarded like the old Tip dialog: any failure marks the
+/// prompt done and the app carries on — never a startup hang.
+/// Silent force-install is NOT possible outside enterprise policy;
+/// the dialog says so and opens each browser's own extensions page.
+fn maybe_browser_install_prompt() {
+    if settings().browser_prompt_done {
+        return;
+    }
+    let detected = detect_browsers();
+    startup_log(&format!(
+        "browser prompt: {} browser(s) detected",
+        detected.len()
+    ));
+    let mut state = load_browser_state();
+    state.prompted = true;
+    if !detected.is_empty() {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_default();
+        let result =
+            std::panic::catch_unwind(|| unsafe { flow::show_browser_install(&detected, &exe_dir) });
+        match result {
+            Ok(clicked) => {
+                for name in clicked {
+                    state.mark_clicked(&name);
+                }
+            }
+            Err(_) => startup_log("browser prompt: dialog failed, marking done"),
+        }
+    }
+    save_browser_state(&state);
+    let mut s = settings();
+    s.browser_prompt_done = true;
+    let _ = save_ui_settings(s);
+    startup_log("browser prompt: done");
+}
+
 /// R5 (BUG-FN-09): keyboard shortcuts used to work only while the
 /// main window itself had focus; an accelerator table reaches the
 /// table and the menu buttons too. Del deliberately skips edit boxes
@@ -3767,8 +3893,14 @@ unsafe fn drain_spool() {
 
 unsafe fn on_timer() {
     static FIRST_TICK: AtomicBool = AtomicBool::new(true);
+    static TICKS: AtomicUsize = AtomicUsize::new(0);
     if FIRST_TICK.swap(false, Ordering::Relaxed) {
         startup_log("on_timer: first tick");
+    }
+    // First-run browser extension prompt, ~2 s in (main window
+    // already visible; never blocks startup).
+    if TICKS.fetch_add(1, Ordering::Relaxed) == 4 {
+        maybe_browser_install_prompt();
     }
     drain_spool();
     refresh_table();

@@ -1275,6 +1275,7 @@ unsafe fn read_options() -> UiSettings {
         capture_chrome: get_check(opt_ctrl(F_CAP_CHROME)),
         capture_edge: get_check(opt_ctrl(F_CAP_EDGE)),
         capture_firefox: get_check(opt_ctrl(F_CAP_FIREFOX)),
+        browser_prompt_done: old.browser_prompt_done,
         toast_on_complete: get_check(opt_ctrl(F_TOAST_COMPLETE)),
         toast_on_error: get_check(opt_ctrl(F_TOAST_ERROR)),
         dark_mode: Palette::theme_is_dark(theme),

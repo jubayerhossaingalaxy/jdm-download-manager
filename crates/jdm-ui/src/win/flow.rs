@@ -1213,6 +1213,213 @@ unsafe extern "system" fn tip_proc(
 }
 
 // ---------------------------------------------------------------------
+// First-run browser extension install
+// ---------------------------------------------------------------------
+
+const BROWSER_INSTALL_BASE: usize = 9501; // + index
+const BROWSER_CLOSE: usize = 9520;
+static BROWSER_SLOT: AtomicUsize = AtomicUsize::new(0);
+static BROWSER_ROWS: Mutex<Vec<(crate::browser_detect::DetectedBrowser, std::path::PathBuf)>> =
+    Mutex::new(Vec::new());
+static BROWSER_CLICKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// List detected browsers with an Install button each. Install
+/// launches that browser at its extensions page (Firefox: with the
+/// .xpi) — the browser itself asks the user to confirm, because
+/// silent installs are only possible under enterprise policy.
+/// Returns the names the user clicked Install for.
+pub(crate) unsafe fn show_browser_install(
+    detected: &[crate::browser_detect::DetectedBrowser],
+    exe_dir: &std::path::Path,
+) -> Vec<String> {
+    register_dialog_class(w!("JDMBrowsers"), Some(browser_proc));
+    if let Ok(mut rows) = BROWSER_ROWS.lock() {
+        *rows = detected
+            .iter()
+            .cloned()
+            .map(|b| (b, exe_dir.to_path_buf()))
+            .collect();
+    }
+    if let Ok(mut clicked) = BROWSER_CLICKED.lock() {
+        clicked.clear();
+    }
+    let height = 150 + detected.len() as i32 * 56;
+    let main = MAIN_HWND();
+    let hwnd = open_built(
+        &BROWSER_SLOT,
+        w!("JDMBrowsers"),
+        "Install the JDM browser extension",
+        560,
+        height,
+        build_browser_install,
+    );
+    if hwnd.is_invalid() || !IsWindow(hwnd).as_bool() {
+        BROWSER_SLOT.store(0, Ordering::Relaxed);
+        return Vec::new();
+    }
+    let mut mrc = RECT::default();
+    let mut drc = RECT::default();
+    if GetWindowRect(main, &mut mrc).is_ok() && GetWindowRect(hwnd, &mut drc).is_ok() {
+        let (dw, dh) = (drc.right - drc.left, drc.bottom - drc.top);
+        let x = mrc.left + ((mrc.right - mrc.left) - dw) / 2;
+        let y = mrc.top + ((mrc.bottom - mrc.top) - dh) / 2;
+        let _ = SetWindowPos(hwnd, HWND_TOP, x.max(0), y.max(0), 0, 0, SWP_NOSIZE);
+    }
+    let _ = ShowWindow(hwnd, SW_SHOW);
+    let _ = SetForegroundWindow(hwnd);
+    let _ = SetFocus(item(hwnd, BROWSER_CLOSE));
+    startup_log("browser prompt: dialog shown");
+    let _ = EnableWindow(main, false);
+    super::dialogs::modal_enter();
+    let mut msg = MSG::default();
+    while BROWSER_SLOT.load(Ordering::Relaxed) != 0 && IsWindow(hwnd).as_bool() {
+        if !GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+            PostQuitMessage(msg.wParam.0 as i32);
+            break;
+        }
+        if !IsDialogMessageW(hwnd, &msg).as_bool() {
+            let _ = TranslateMessage(&msg);
+            let _ = DispatchMessageW(&msg);
+        }
+    }
+    super::dialogs::modal_leave();
+    let _ = EnableWindow(main, true);
+    let _ = SetForegroundWindow(main);
+    BROWSER_CLICKED
+        .lock()
+        .map(|c| c.clone())
+        .unwrap_or_default()
+}
+
+unsafe fn build_browser_install(hwnd: HWND) {
+    let rows = BROWSER_ROWS.lock().map(|r| r.clone()).unwrap_or_default();
+    let _ = ctl(
+        hwnd,
+        w!("STATIC"),
+        "JDM found these browsers on your PC. Install the extension in each one you use, so downloads and videos are captured automatically. The native host is already registered.",
+        WINDOW_STYLE(SS_LEFT),
+        0,
+        14,
+        10,
+        520,
+        42,
+    );
+    for (i, (browser, exe_dir)) in rows.iter().enumerate() {
+        let y = 58 + i as i32 * 56;
+        let _ = ctl(
+            hwnd,
+            w!("STATIC"),
+            browser.name,
+            WINDOW_STYLE(SS_LEFT),
+            0,
+            14,
+            y,
+            180,
+            16,
+        );
+        let detail = match crate::browser_detect::install_action(browser.kind, exe_dir) {
+            crate::browser_detect::InstallAction::OpenExtensionsPage { package, .. } => {
+                format!(
+                    "Drag this file into the extensions page: {}",
+                    package.display()
+                )
+            }
+            crate::browser_detect::InstallAction::OpenPackage { package } => {
+                format!("Opens: {}", package.display())
+            }
+        };
+        let _ = ctl(
+            hwnd,
+            w!("STATIC"),
+            &detail,
+            WINDOW_STYLE(SS_LEFT),
+            0,
+            14,
+            y + 18,
+            420,
+            28,
+        );
+        obtn(
+            hwnd,
+            "Install",
+            BROWSER_INSTALL_BASE + i,
+            452,
+            y + 4,
+            84,
+            i == 0,
+        );
+    }
+    let close_y = 66 + rows.len() as i32 * 56;
+    obtn(
+        hwnd,
+        "Close",
+        BROWSER_CLOSE,
+        452,
+        close_y,
+        84,
+        rows.is_empty(),
+    );
+}
+
+unsafe extern "system" fn browser_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if let Some(r) = flow_tail(&BROWSER_SLOT, hwnd, msg, wparam, lparam) {
+        return r;
+    }
+    if msg == WM_COMMAND {
+        let id = wparam.0 & 0xffff;
+        if id == BROWSER_CLOSE {
+            let _ = DestroyWindow(hwnd);
+        } else if (BROWSER_INSTALL_BASE..BROWSER_INSTALL_BASE + 16).contains(&id) {
+            let idx = id - BROWSER_INSTALL_BASE;
+            let row = BROWSER_ROWS
+                .lock()
+                .ok()
+                .and_then(|rows| rows.get(idx).cloned());
+            if let Some((browser, exe_dir)) = row {
+                let arg = match crate::browser_detect::install_action(browser.kind, &exe_dir) {
+                    crate::browser_detect::InstallAction::OpenExtensionsPage { page, .. } => {
+                        page.to_string()
+                    }
+                    crate::browser_detect::InstallAction::OpenPackage { package } => {
+                        package.to_string_lossy().to_string()
+                    }
+                };
+                startup_log(&format!("browser prompt: install clicked {}", browser.name));
+                match std::process::Command::new(&browser.exe_path)
+                    .arg(&arg)
+                    .spawn()
+                {
+                    Ok(_) => {
+                        if let Ok(mut clicked) = BROWSER_CLICKED.lock() {
+                            clicked.push(browser.name.to_string());
+                        }
+                        super::message(
+                            hwnd,
+                            "JDM browser extension",
+                            crate::browser_detect::instruction(browser.kind),
+                        );
+                    }
+                    Err(e) => {
+                        super::message_error(
+                            hwnd,
+                            "JDM browser extension",
+                            &format!("Could not start {}: {e}", browser.name),
+                        );
+                    }
+                }
+            }
+        }
+        return LRESULT(0);
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+// ---------------------------------------------------------------------
 // Download complete
 // ---------------------------------------------------------------------
 

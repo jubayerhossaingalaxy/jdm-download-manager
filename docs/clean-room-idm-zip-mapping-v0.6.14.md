@@ -66,3 +66,23 @@ reference files copied into the package.
   Firefox MV3 + native messaging is the supported path.
 - The reference binary `.dat`/`.dt` layouts are intentionally not
   parsed or written; JDM formats are its own.
+
+## Update: IDM-6581efa5.zip (owner, 2026-12-30)
+
+Same 42 entries / 30 files. File-by-file diff vs the previous
+archive: only three personal state files changed size
+(GlobalErrors.log 587->360, cnlurllist2.dat 3904->271,
+foldresHistory.txt 276->352 bytes). No structural, format or
+component change; contents were not read into JDM (personal data).
+Existing equivalents (bounded error log, pending URL list, folder
+history) already cover the behaviour, so no code change was needed
+for the data update itself.
+
+Browser auto-detect (v0.6.15): Chrome/Edge/Firefox/Opera/Brave are
+detected via App Paths registry + known install folders, the native
+host is registered for all five, and a first-run dialog lists the
+detected browsers with Install buttons. State lives in
+%APPDATA%\JDM\browser-integration.txt beside the other state files.
+Silent extension install is not possible outside enterprise policy
+(ExtensionInstallForcelist); Install opens each browser's own
+extensions page (Firefox: the .xpi) for the user's confirmation.
