@@ -118,6 +118,7 @@ jobs:
           python3 tests/visual/compare.py --self-test
           bash scripts/wine-smoke.sh ci-windows/dist/JDM.exe dist/wine-smoke
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: jdm-wine-smoke
           path: |
@@ -125,8 +126,10 @@ jobs:
             dist/playwright-extension.png
           if-no-files-found: warn
       - name: Playwright extension load + screenshot
+        if: always()
         run: xvfb-run -a node scripts/playwright-extension.mjs
       - name: Coverage (core/engine/store, honest %)
+        if: always()
         run: |
           cargo install cargo-llvm-cov --locked
           ./scripts/coverage.sh

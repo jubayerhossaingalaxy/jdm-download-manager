@@ -7,6 +7,9 @@ set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 EXE="${1:-$ROOT/dist/install-layout/JDM/JDM.exe}"
 OUT="${2:-$ROOT/dist/wine-smoke}"
+# Wine requires absolute WINEPREFIX; CI passes relative paths.
+case "$EXE" in /*) ;; *) EXE="$PWD/$EXE" ;; esac
+case "$OUT" in /*) ;; *) OUT="$PWD/$OUT" ;; esac
 mkdir -p "$OUT"
 WINE="$(command -v wine64 || command -v wine || true)"
 if [ -z "$WINE" ]; then echo "FAIL: wine64/wine not installed (apt install wine64)"; exit 2; fi
