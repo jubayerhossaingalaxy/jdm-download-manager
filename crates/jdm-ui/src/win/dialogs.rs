@@ -33,7 +33,7 @@ use windows::Win32::UI::Controls::{
     LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETITEMSTATE, LVM_SETITEMTEXTW, LVM_SETTEXTBKCOLOR,
     LVM_SETTEXTCOLOR, LVNI_SELECTED, LVS_EX_FULLROWSELECT, LVS_NOCOLUMNHEADER, LVS_REPORT,
     LVS_SHOWSELALWAYS, LVS_SINGLESEL, NMHDR, TCIF_TEXT, TCITEMW, TCM_GETCURSEL, TCM_GETITEMCOUNT,
-    TCM_GETITEMW, TCM_INSERTITEMW, TCM_SETCURSEL, TCN_SELCHANGE, TCS_MULTILINE, TCS_OWNERDRAWFIXED,
+    TCM_INSERTITEMW, TCM_SETCURSEL, TCN_SELCHANGE, TCS_MULTILINE, TCS_OWNERDRAWFIXED,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows::Win32::UI::Shell::ShellExecuteW;
@@ -1366,19 +1366,11 @@ unsafe fn draw_tab(lparam: LPARAM) -> LRESULT {
     let brush = CreateSolidBrush(COLORREF(Palette::colorref(bg)));
     let _ = FillRect(hdc, &rc, brush);
     let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(brush.0));
-    let mut buf = [0u16; 64];
-    let mut item = TCITEMW {
-        mask: TCIF_TEXT,
-        pszText: windows::core::PWSTR(buf.as_mut_ptr()),
-        cchTextMax: 64,
-        ..Default::default()
-    };
-    send_msg(
-        ctl,
-        TCM_GETITEMW,
-        Some(WPARAM(item_id)),
-        Some(LPARAM(&mut item as *mut _ as isize)),
-    );
+    let _ = ctl;
+    let mut buf: Vec<u16> = OPT_TABS
+        .get(item_id)
+        .map(|t| t.encode_utf16().collect())
+        .unwrap_or_default();
     let _ = SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, COLORREF(Palette::colorref(pal.text)));
     let mut rc2 = rc;
