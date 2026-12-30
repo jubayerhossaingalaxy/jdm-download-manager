@@ -4,7 +4,12 @@
 Usage:
     python compare.py <screenshot.png> [reference.png]
     python compare.py <screenshot.png> --reference ref.png \
-        [--min-similarity 95] [--tolerance 30] [--diff-out diff.png] [--json]
+        [--reference-crop x,y,w,h] [--resize-reference-to-screenshot] \
+        [--exclude-rect x,y,w,h] [--json]
+    Reference crop/resize: owner reference stacks dark+light windows;
+    crop the dark window and resize to the screenshot size before
+    measuring. Exclude-rect (screenshot coords) drops e.g. the tray
+    menu overlay from every metric.
     python compare.py --self-test
 
 Backward compatible with the Phase-2 call `compare.py jdm-main.png`: when no
@@ -131,7 +136,7 @@ def _gray(width: int, height: int, rgb: bytes) -> bytes:
     return bytes(out)
 
 
-def _block_ssim(wa: int, ha: int, ga: bytes, gb: bytes, block: int = 8) -> float:
+def _block_ssim(wa: int, ha: int, ga: bytes, gb: bytes, block: int = 8, exclude=None) -> float:
     """Mean SSIM over non-overlapping blocks (standard constants, L=255)."""
     c1 = (0.01 * 255) ** 2
     c2 = (0.03 * 255) ** 2
@@ -140,13 +145,18 @@ def _block_ssim(wa: int, ha: int, ga: bytes, gb: bytes, block: int = 8) -> float
         bh = min(block, ha - by)
         for bx in range(0, wa, block):
             bw = min(block, wa - bx)
-            n = bw * bh
             sa = sb = saa = sbb = sab = 0
+            n = 0
             for y in range(by, by + bh):
                 row = y * wa
                 for x in range(bx, bx + bw):
+                    if exclude and exclude[0] <= x < exclude[0] + exclude[2] and exclude[1] <= y < exclude[1] + exclude[3]:
+                        continue
+                    n += 1
                     a, b = ga[row + x], gb[row + x]
                     sa += a; sb += b; saa += a * a; sbb += b * b; sab += a * b
+            if n < 8:
+                continue
             ma, mb = sa / n, sb / n
             va = max(saa / n - ma * ma, 0.0)
             vb = max(sbb / n - mb * mb, 0.0)
@@ -158,16 +168,23 @@ def _block_ssim(wa: int, ha: int, ga: bytes, gb: bytes, block: int = 8) -> float
     return total / blocks if blocks else 1.0
 
 
-def compare(a: Image, b: Image, tolerance: int = 30) -> tuple[dict, Image]:
+def compare(a: Image, b: Image, tolerance: int = 30, exclude=None) -> tuple[dict, Image]:
     """Return (metrics, diff image). Diff: red where diff > tolerance."""
     wa, ha, pa = a
     wb, hb, pb = b
     w, h = min(wa, wb), min(ha, hb)
-    exact = within = 0
+    exact = within = counted = excluded = 0
     abs_sum = sq_sum = 0
+    regions = {"toolbar_menu": [0, 0], "categories": [0, 0], "table": [0, 0]}
     diff = bytearray(w * h * 3)
     for y in range(h):
         for x in range(w):
+            if exclude and exclude[0] <= x < exclude[0] + exclude[2] and exclude[1] <= y < exclude[1] + exclude[3]:
+                excluded += 1
+                o = (y * w + x) * 3
+                diff[o : o + 3] = b"\x00\x00\xff"
+                continue
+            counted += 1
             ia = (y * wa + x) * 3
             ib = (y * wb + x) * 3
             dr = abs(pa[ia] - pb[ib]); dg = abs(pa[ia + 1] - pb[ib + 1]); db = abs(pa[ia + 2] - pb[ib + 2])
@@ -176,6 +193,10 @@ def compare(a: Image, b: Image, tolerance: int = 30) -> tuple[dict, Image]:
                 exact += 1
             if dsum <= tolerance:
                 within += 1
+            region = "toolbar_menu" if y < 122 else ("categories" if x < 153 else "table")
+            regions[region][1] += 1
+            if dsum <= tolerance:
+                regions[region][0] += 1
             abs_sum += dsum
             sq_sum += dr * dr + dg * dg + db * db
             o = (y * w + x) * 3
@@ -183,8 +204,8 @@ def compare(a: Image, b: Image, tolerance: int = 30) -> tuple[dict, Image]:
                 diff[o : o + 3] = b"\xff\x00\x00"
             else:  # dimmed original so the diff image stays readable
                 diff[o] = pa[ia] // 3; diff[o + 1] = pa[ia + 1] // 3; diff[o + 2] = pa[ia + 2] // 3
-    pixels = w * h
-    area_ratio = pixels / max(wa * ha, wb * hb) if pixels else 0.0
+    pixels = counted
+    area_ratio = (w * h) / max(wa * ha, wb * hb) if pixels else 0.0
     # grayscale cropped to the overlap for SSIM
     def crop_gray(img: Image) -> bytes:
         iw, ih, rgb = img
@@ -193,7 +214,7 @@ def compare(a: Image, b: Image, tolerance: int = 30) -> tuple[dict, Image]:
         rows = b"".join(rgb[y * iw * 3 : y * iw * 3 + w * 3] for y in range(h))
         return _gray(w, h, rows)
 
-    ssim = _block_ssim(w, h, crop_gray(a), crop_gray(b)) if pixels else 0.0
+    ssim = _block_ssim(w, h, crop_gray(a), crop_gray(b), exclude=exclude) if pixels else 0.0
     metrics = {
         "size_a": [wa, ha],
         "size_b": [wb, hb],
@@ -208,8 +229,43 @@ def compare(a: Image, b: Image, tolerance: int = 30) -> tuple[dict, Image]:
         "rmse": round(math.sqrt(sq_sum / (pixels * 3)), 4) if pixels else 0.0,
         "ssim": round(ssim, 6),
         "ssim_pct": round(100.0 * ssim, 4),
+        "exclude_rect": list(exclude) if exclude else None,
+        "excluded_pixels": excluded,
+        "counted_pixels": counted,
+        "target_ssim_pct": 99.0,
+        "target_reached": bool(100.0 * ssim >= 99.0),
+        "target_gap_pct": round(max(0.0, 99.0 - 100.0 * ssim), 4),
+        "region_similarity_pct": {
+            k: round(100.0 * v[0] / v[1], 4) if v[1] else None
+            for k, v in regions.items()
+        },
     }
     return metrics, (w, h, bytes(diff))
+
+
+def parse_rect(text: str) -> tuple[int, int, int, int]:
+    parts = [int(v) for v in text.split(",")]
+    if len(parts) != 4 or parts[2] <= 0 or parts[3] <= 0:
+        raise ValueError(f"bad rect {text!r}, want x,y,w,h")
+    return parts[0], parts[1], parts[2], parts[3]
+
+
+def crop_image(img: Image, rect) -> Image:
+    x, y, w, h = rect
+    iw, ih, rgb = img
+    if x < 0 or y < 0 or x + w > iw or y + h > ih:
+        raise ValueError(f"crop {rect} outside image {iw}x{ih}")
+    rows = b"".join(rgb[(y + r) * iw * 3 + x * 3:(y + r) * iw * 3 + (x + w) * 3] for r in range(h))
+    return w, h, rows
+
+
+def resize_image(img: Image, size) -> Image:
+    try:
+        from PIL import Image as PILImage
+    except ImportError as exc:
+        raise RuntimeError("resize needs Pillow") from exc
+    im = PILImage.frombytes("RGB", (img[0], img[1]), img[2]).resize(size, PILImage.LANCZOS)
+    return im.width, im.height, im.tobytes()
 
 
 # ---------------------------------------------------------------- self-test
@@ -279,6 +335,23 @@ def self_test() -> int:
         except ValueError:
             check("truncated PPM raises", True)
 
+    # crop + exclude: differing tray rect must not count
+    other = bytearray(base[2])
+    for yy in range(10, 20):
+        for xx in range(10, 20):
+            o = (yy * 64 + xx) * 3
+            other[o:o + 3] = b"\xff\xff\xff"
+    m, _ = compare(base, (64, 48, bytes(other)), exclude=(10, 10, 10, 10))
+    check("exclude rect similarity 100%", m["similarity_pct"] == 100.0, str(m))
+    check("exclude rect counted", m["excluded_pixels"] == 100)
+    check("crop_image", crop_image(base, (5, 5, 10, 10))[:2] == (10, 10))
+    check("parse_rect", parse_rect("1,2,3,4") == (1, 2, 3, 4))
+    try:
+        m, _ = compare(base, resize_image(base, (64, 48)))
+        check("resize same size ssim 1", m["ssim"] == 1.0)
+    except RuntimeError:
+        check("resize needs Pillow (skipped honestly)", True)
+
     failed = 0
     for name, ok, detail in checks:
         print(f"{'PASS' if ok else 'FAIL'}  {name}" + (f"  [{detail}]" if detail and not ok else ""))
@@ -302,6 +375,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--require-reference", action="store_true",
                     help="fail instead of baseline-pass when no reference exists")
     ap.add_argument("--json", action="store_true", help="print metrics as JSON")
+    ap.add_argument("--reference-crop", help="crop reference x,y,w,h before compare")
+    ap.add_argument("--resize-reference-to-screenshot", action="store_true",
+                    help="resize (cropped) reference to screenshot size")
+    ap.add_argument("--exclude-rect", help="exclude x,y,w,h in screenshot coords (tray menu)")
     ap.add_argument("--self-test", action="store_true", help="run generated-image self-test")
     args = ap.parse_args(argv)
 
@@ -323,7 +400,16 @@ def main(argv: list[str] | None = None) -> int:
         print(msg)
         return 0
     try:
-        metrics, diff = compare(load_image(shot), load_image(ref), args.tolerance)
+        shot_img = load_image(shot)
+        ref_img = load_image(ref)
+        if args.reference_crop:
+            ref_img = crop_image(ref_img, parse_rect(args.reference_crop))
+        if args.resize_reference_to_screenshot:
+            ref_img = resize_image(ref_img, (shot_img[0], shot_img[1]))
+        exclude = parse_rect(args.exclude_rect) if args.exclude_rect else None
+        metrics, diff = compare(shot_img, ref_img, args.tolerance, exclude=exclude)
+        metrics["reference_crop"] = args.reference_crop
+        metrics["reference_resized"] = bool(args.resize_reference_to_screenshot)
     except (RuntimeError, ValueError) as exc:
         print(f"FAIL: {exc}")
         return 2

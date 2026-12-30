@@ -2,7 +2,7 @@
 //! 1:1 against the owner's IDM dark/light references (pixel
 //! measurements in docs/jdm-ui-measurements-v0.6.6.md): menu strip
 //! (Segoe UI 9 system menu font, underlined access keys, 3px system
-//! edge), 70px toolbar with 36px own icons in 66/82px buttons, 143px
+//! edge), 70px toolbar with 36px own icons in 70/86px buttons, 143px
 //! Categories pane with 17px tree rows, bordered ListView with the
 //! measured columns and 17px grid, no status bar, tray icon/menu.
 //! Add URL dialog starts a real engine download on a worker thread; a
@@ -2820,25 +2820,26 @@ unsafe fn show_drop_target() {
     }
 }
 
-/// (label, command id, button width). Measured: eight 66px buttons,
-/// two 82px split buttons (66px icon part + 16px dropdown), then one
-/// 66px button. Labels ellipsise to the 60px text area exactly like
+/// (label, command id, button width). Measured on the owner dark
+/// reference (icon centres 33,103,174,244,314,384,454,524,593,681,766):
+/// 70px pitch, two 86px split buttons (70px icon part + 16px dropdown).
+/// Labels ellipsise to the text area exactly like
 /// the reference ("Delete Co...", "Start Qu...", "Stop Qu...").
 const TOOLBAR: [(&str, usize, i32); 11] = [
-    ("Add URL", ID_ADD, 66),
-    ("Resume", ID_RESUME, 66),
-    ("Stop", ID_STOP, 66),
-    ("Stop All", ID_STOP_ALL, 66),
-    ("Delete", ID_DELETE, 66),
-    ("Delete Completed", ID_CLEAR_COMPLETED, 66),
-    ("Options", ID_OPTIONS, 66),
-    ("Scheduler", ID_SCHEDULER, 66),
-    ("Start Queue", ID_RESUME_ALL, 82),
-    ("Stop Queue", ID_STOP_QUEUE, 82),
-    ("Tell a Friend", ID_TELL_FRIEND, 66),
+    ("Add URL", ID_ADD, 70),
+    ("Resume", ID_RESUME, 70),
+    ("Stop", ID_STOP, 70),
+    ("Stop All", ID_STOP_ALL, 70),
+    ("Delete", ID_DELETE, 70),
+    ("Delete Completed", ID_CLEAR_COMPLETED, 70),
+    ("Options", ID_OPTIONS, 70),
+    ("Scheduler", ID_SCHEDULER, 70),
+    ("Start Queue", ID_RESUME_ALL, 86),
+    ("Stop Queue", ID_STOP_QUEUE, 86),
+    ("Tell a Friend", ID_TELL_FRIEND, 70),
 ];
 /// Icon part width of the split (queue) buttons.
-const SPLIT_ICON_W: i32 = 66;
+const SPLIT_ICON_W: i32 = 70;
 
 // ---------------------------------------------------------------------
 // Own SVG icons (resources/icons/*.svg, owner-confirmed vector source;
@@ -2926,11 +2927,13 @@ unsafe fn bgra_dib(size: i32, bytes: &[u8], grey: bool, bg: Option<u32>) -> HBIT
             u32::from(src[3]),
         );
         if grey {
-            // Disabled: flat light grey, alpha preserved (measured
-            // ~#C0C0C0..#CACACA in both references).
-            r = 0xC4;
-            g = 0xC4;
-            b = 0xC4;
+            // Disabled: flat light grey, premultiplied by alpha.
+            // AlphaBlend(AC_SRC_ALPHA) expects premultiplied RGB;
+            // unpremultiplied grey on transparent pixels painted a
+            // solid grey box around disabled icons (owner screenshot).
+            r = 0xC4 * a / 255;
+            g = 0xC4 * a / 255;
+            b = 0xC4 * a / 255;
         }
         if bg.is_some() {
             let inv = 255 - a;
@@ -2979,8 +2982,8 @@ unsafe fn draw_svg_icon(hdc: HDC, cx: i32, cy: i32, size: i32, bytes: &[u8], gre
 
 /// Owner-drawn toolbar button (reference layout): 36px own icon
 /// centred 7px below the strip top, label centred under it in the
-/// system menu font and ellipsised to 60px; split (queue) buttons
-/// keep icon + label in their 66px part and draw a 7x4px #282828
+/// system menu font and ellipsised to the 68px label area; split (queue) buttons
+/// keep icon + label in their 70px part and draw a 7x4px #282828
 /// dropdown triangle in the 16px part. Disabled: grey icon, #A0A0A0
 /// label (measured in both themes).
 unsafe fn draw_toolbar_button(lparam: LPARAM) -> LRESULT {
@@ -3032,7 +3035,7 @@ unsafe fn draw_toolbar_button(lparam: LPARAM) -> LRESULT {
         let _ = SelectObject(hdc, old);
         let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(brush.0));
     }
-    // Label: 60px text area (button inset 3px), rows 45..62 of the
+    // Label: 68px text area (button inset 1px), rows 45..62 of the
     // button (measured cap top y=71, baseline y=79 from the client top).
     let label = TOOLBAR
         .iter()
@@ -3051,9 +3054,9 @@ unsafe fn draw_toolbar_button(lparam: LPARAM) -> LRESULT {
     );
     SetBkMode(hdc, TRANSPARENT);
     let mut lrc = RECT {
-        left: rc.left + 3,
+        left: rc.left + 1,
         top: rc.top + 45,
-        right: rc.left + part_w - 3,
+        right: rc.left + part_w - 1,
         bottom: rc.top + 62,
     };
     let _ = DrawTextW(
@@ -3552,18 +3555,17 @@ unsafe fn rebuild_category_list() {
                 }
             }
         }
-        // Reference: only All Downloads starts expanded;
-        // Unfinished / Finished stay collapsed.
-        if root == "All Downloads" {
-            send_msg(CATEGORY_HWND(), 0x1102, Some(WPARAM(2)), Some(LPARAM(h)));
-        }
+        // Owner dark reference: All Downloads, Unfinished and
+        // Finished all start expanded (subcategories visible).
+        send_msg(CATEGORY_HWND(), 0x1102, Some(WPARAM(2)), Some(LPARAM(h)));
     }
     let g = insert(0, "Grabber projects", "All Downloads");
     let _ = g;
     let q = insert(0, "Queues", "All Downloads");
     insert(q, "Main download queue", "All Downloads");
     insert(q, "Synchronization", "All Downloads");
-    // Grabber projects / Queues start collapsed (reference).
+    // Reference: Grabber projects collapsed, Queues expanded.
+    send_msg(CATEGORY_HWND(), 0x1102, Some(WPARAM(2)), Some(LPARAM(q)));
     if let Ok(mut f) = TREE_FILTERS.lock() {
         *f = filters;
     }

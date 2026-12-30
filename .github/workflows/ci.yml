@@ -55,7 +55,7 @@ jobs:
           pip install Pillow
           python tests/visual/compare.py --self-test
           powershell -ExecutionPolicy Bypass -File tests/visual/capture.ps1 -Exe dist\JDM.exe -Out jdm-main.png
-          python tests/visual/compare.py jdm-main.png docs/images/ui-reference.png --json --diff-out jdm-main.diff.png | Tee-Object ssim.json
+          python tests/visual/compare.py jdm-main.png docs/images/ui-reference.png --reference-crop 0,0,1365,666 --resize-reference-to-screenshot --exclude-rect 602,165,199,341 --json --diff-out jdm-main.diff.png | Tee-Object ssim.json
       - name: Installer silent install + uninstall smoke (real Windows)
         shell: pwsh
         run: |
