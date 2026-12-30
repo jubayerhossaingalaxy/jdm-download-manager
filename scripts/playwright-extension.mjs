@@ -10,7 +10,7 @@ const ext = path.join(root, "extension/dist/chrome-edge");
 import fs from "node:fs";
 const sysChromium = "/opt/hatch/bin/hatch-chromium-sandbox";
 const ctx = await chromium.launchPersistentContext("", {
-  headless: true,
+  headless: !process.env.DISPLAY, // headless shell has no extensions; xvfb headed in CI
   ...(fs.existsSync(sysChromium) ? { executablePath: sysChromium } : {}),
   args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`],
 });

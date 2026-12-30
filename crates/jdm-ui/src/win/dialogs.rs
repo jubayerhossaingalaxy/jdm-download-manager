@@ -22,10 +22,9 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, CreateFontIndirectW, CreatePen, CreateSolidBrush, DeleteObject,
-    DrawTextW, EndPaint, FillRect, FrameRect, GetObjectW, GetSysColorBrush, InvalidateRect, LineTo,
-    MoveToEx, SelectObject, SetBkMode, SetTextColor, COLOR_BTNFACE, DEFAULT_CHARSET, DT_NOPREFIX,
-    DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FW_BOLD, HFONT, LOGFONTW, PAINTSTRUCT, PS_SOLID,
-    TRANSPARENT,
+    DrawTextW, EndPaint, FillRect, FrameRect, GetObjectW, InvalidateRect, LineTo, MoveToEx,
+    SelectObject, SetBkMode, SetTextColor, DEFAULT_CHARSET, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
+    DT_VCENTER, FW_BOLD, HFONT, LOGFONTW, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
@@ -226,6 +225,20 @@ unsafe fn show_single(
         let _ = SetForegroundWindow(existing);
         return;
     }
+    // w/h are the CLIENT size: grow by the caption/border so bottom
+    // buttons are never clipped (owner: no clipping in any popup).
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    let _ = AdjustWindowRectEx(
+        &mut rc,
+        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+        false,
+        WINDOW_EX_STYLE(0),
+    );
     if let Ok(hwnd) = create_window_ex(
         WINDOW_EX_STYLE(0),
         class,
@@ -233,8 +246,8 @@ unsafe fn show_single(
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
-        w,
-        h,
+        rc.right - rc.left,
+        rc.bottom - rc.top,
         Some(MAIN_HWND()),
         None,
         Some(hinstance()),
@@ -242,6 +255,7 @@ unsafe fn show_single(
     ) {
         slot.store(hwnd.0 as usize, Ordering::Relaxed);
         build(hwnd);
+        super::flow::theme_children(hwnd);
         let _ = InvalidateRect(hwnd, None, true);
     }
 }
@@ -849,7 +863,7 @@ unsafe fn build_options_page(page: HWND, index: usize, s: &UiSettings) {
                 F_CLOSE_TRAY,
                 page_check(
                     page,
-                    "Close button hides JDM to the tray (use Exit in the tray menu to quit)",
+                    "Close button hides JDM to the tray",
                     F_CLOSE_TRAY,
                     20,
                     276,
@@ -1861,12 +1875,8 @@ unsafe extern "system" fn scheduler_proc(
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
-        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => DefWindowProcW(hwnd, msg, wparam, lparam),
-        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
-            let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
-            let _ = SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, COLORREF(0));
-            LRESULT(GetSysColorBrush(COLOR_BTNFACE).0 as isize)
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
+            ctl_color(msg, wparam, lparam)
         }
         WM_NOTIFY => {
             let hdr = &*(lparam.0 as *const NMHDR);
@@ -1972,13 +1982,18 @@ unsafe fn light_color(
     let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
     let child = HWND(lparam.0 as *mut _);
     let id = GetWindowLongPtrW(child, GWLP_ID) as usize;
+    let pal = super::palette();
     let _ = SetBkMode(hdc, TRANSPARENT);
     SetTextColor(
         hdc,
-        COLORREF(if links.contains(&id) { 0x0000FF } else { 0 }),
+        COLORREF(if links.contains(&id) {
+            0x0000FF
+        } else {
+            Palette::colorref(pal.text)
+        }),
     );
-    let bg = GetSysColorBrush(COLOR_BTNFACE);
-    LRESULT(bg.0 as isize)
+    let brush = CreateSolidBrush(COLORREF(Palette::colorref(pal.surface)));
+    LRESULT(brush.0 as isize)
 }
 
 unsafe fn open_url(url: &str) {

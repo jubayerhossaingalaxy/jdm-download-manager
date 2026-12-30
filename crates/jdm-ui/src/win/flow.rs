@@ -252,7 +252,7 @@ unsafe extern "system" fn child_enum(hwnd: HWND, lparam: LPARAM) -> BOOL {
 /// Apply the Explorer / DarkMode_Explorer theme to every child so
 /// checkboxes, radios, combos, tabs, list views and scrollbars follow
 /// the theme (called once after building the dialog).
-unsafe fn theme_children(hwnd: HWND) {
+pub(crate) unsafe fn theme_children(hwnd: HWND) {
     let theme = if dark() {
         w!("DarkMode_Explorer")
     } else {
