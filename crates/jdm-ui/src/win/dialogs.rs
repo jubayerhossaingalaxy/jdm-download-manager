@@ -149,7 +149,7 @@ unsafe fn button(parent: HWND, text: &str, id: usize, x: i32, y: i32, w: i32) ->
         parent,
         w!("BUTTON"),
         text,
-        WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP,
+        WINDOW_STYLE(BS_OWNERDRAW as u32) | WS_TABSTOP,
         id,
         x,
         y,
@@ -247,6 +247,18 @@ unsafe fn show_single(
 }
 
 /// Common dialog message tail: dark-mode colours + close destroys.
+/// Flat dialog background: palette surface in both themes (owner:
+/// no white popup windows in dark mode, no old-style buttons).
+pub(crate) unsafe fn erase_palette(hwnd: HWND, wparam: WPARAM) -> LRESULT {
+    let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
+    let mut rc = RECT::default();
+    let _ = GetClientRect(hwnd, &mut rc);
+    let brush = CreateSolidBrush(COLORREF(Palette::colorref(super::palette().surface)));
+    let _ = FillRect(hdc, &rc, brush);
+    let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(brush.0));
+    LRESULT(1)
+}
+
 unsafe fn dialog_tail(
     slot: &AtomicUsize,
     hwnd: HWND,
@@ -256,6 +268,9 @@ unsafe fn dialog_tail(
 ) -> Option<LRESULT> {
     if msg == WM_DRAWITEM {
         return Some(super::flow::draw_button(lparam));
+    }
+    if msg == WM_ERASEBKGND {
+        return Some(erase_palette(hwnd, wparam));
     }
     match msg {
         WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORBTN | WM_CTLCOLORLISTBOX => {
@@ -498,7 +513,7 @@ unsafe fn paint_page(hwnd: HWND) {
     };
     let old = SelectObject(hdc, font);
     let _ = SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, COLORREF(0));
+    SetTextColor(hdc, COLORREF(Palette::colorref(super::palette().text)));
     let mut text = wide(OPT_TITLES.get(index).copied().unwrap_or(""));
     let mut rc = RECT {
         left: 80,
@@ -539,8 +554,9 @@ unsafe extern "system" fn page_proc(
             let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
-            let white = GetStockObject(WHITE_BRUSH);
-            let _ = FillRect(hdc, &rc, HBRUSH(white.0));
+            let brush = CreateSolidBrush(COLORREF(Palette::colorref(super::palette().surface)));
+            let _ = FillRect(hdc, &rc, brush);
+            let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(brush.0));
             LRESULT(1)
         }
         WM_PAINT => {
@@ -549,12 +565,7 @@ unsafe extern "system" fn page_proc(
         }
         // Edits and lists keep their own colours; labels and check boxes
         // sit on the white page.
-        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
-            let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
-            let _ = SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, COLORREF(0));
-            LRESULT(GetStockObject(WHITE_BRUSH).0 as isize)
-        }
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => ctl_color(msg, wparam, lparam),
         WM_COMMAND => {
             // Button clicks and edit notifications go to the dialog.
             if let Ok(parent) = GetParent(hwnd) {
@@ -744,7 +755,7 @@ unsafe fn build_options(hwnd: HWND) {
         hwnd,
         w!("BUTTON"),
         "OK",
-        WINDOW_STYLE(BS_DEFPUSHBUTTON as u32) | WS_TABSTOP,
+        WINDOW_STYLE(BS_OWNERDRAW as u32) | WS_TABSTOP,
         ID_OPT_OK,
         264,
         477,
@@ -756,7 +767,7 @@ unsafe fn build_options(hwnd: HWND) {
         hwnd,
         w!("BUTTON"),
         "Help",
-        WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP,
+        WINDOW_STYLE(BS_OWNERDRAW as u32) | WS_TABSTOP,
         ID_OPT_HELP,
         341,
         477,
@@ -1334,6 +1345,8 @@ unsafe extern "system" fn options_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_DRAWITEM => super::flow::draw_button(lparam),
+        WM_ERASEBKGND => erase_palette(hwnd, wparam),
         WM_NOTIFY => {
             let hdr = &*(lparam.0 as *const NMHDR);
             if hdr.idFrom == ID_OPT_TAB && hdr.code == TCN_SELCHANGE {
@@ -1738,7 +1751,7 @@ unsafe fn build_scheduler(hwnd: HWND) {
         hwnd,
         w!("BUTTON"),
         "Apply",
-        WINDOW_STYLE(BS_DEFPUSHBUTTON as u32) | WS_TABSTOP,
+        WINDOW_STYLE(BS_OWNERDRAW as u32) | WS_TABSTOP,
         ID_SCHED_SAVE,
         284,
         346,
@@ -1833,6 +1846,8 @@ unsafe extern "system" fn scheduler_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_DRAWITEM => super::flow::draw_button(lparam),
+        WM_ERASEBKGND => erase_palette(hwnd, wparam),
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
@@ -2085,7 +2100,7 @@ unsafe fn build_registration(hwnd: HWND) {
         hwnd,
         w!("BUTTON"),
         "OK",
-        WINDOW_STYLE(BS_DEFPUSHBUTTON as u32) | WS_TABSTOP,
+        WINDOW_STYLE(BS_OWNERDRAW as u32) | WS_TABSTOP,
         ID_REG_OK,
         14,
         194,
@@ -2096,7 +2111,7 @@ unsafe fn build_registration(hwnd: HWND) {
         hwnd,
         w!("BUTTON"),
         "How to License",
-        WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP,
+        WINDOW_STYLE(BS_OWNERDRAW as u32) | WS_TABSTOP,
         ID_REG_HOW,
         122,
         194,
@@ -2107,7 +2122,7 @@ unsafe fn build_registration(hwnd: HWND) {
         hwnd,
         w!("BUTTON"),
         "Cancel",
-        WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP,
+        WINDOW_STYLE(BS_OWNERDRAW as u32) | WS_TABSTOP,
         ID_REG_CLOSE,
         258,
         194,
@@ -2123,6 +2138,8 @@ unsafe extern "system" fn registration_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_DRAWITEM => super::flow::draw_button(lparam),
+        WM_ERASEBKGND => erase_palette(hwnd, wparam),
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
@@ -2315,7 +2332,7 @@ unsafe fn build_quick_update(hwnd: HWND) {
         hwnd,
         w!("BUTTON"),
         "Update",
-        WINDOW_STYLE(BS_DEFPUSHBUTTON as u32) | WS_TABSTOP,
+        WINDOW_STYLE(BS_OWNERDRAW as u32) | WS_TABSTOP,
         ID_QUICK_GO,
         16,
         74,
@@ -2326,7 +2343,7 @@ unsafe fn build_quick_update(hwnd: HWND) {
         hwnd,
         w!("BUTTON"),
         "Cancel",
-        WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP,
+        WINDOW_STYLE(BS_OWNERDRAW as u32) | WS_TABSTOP,
         ID_QUICK_CANCEL,
         116,
         74,
@@ -2342,6 +2359,8 @@ unsafe extern "system" fn quick_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_DRAWITEM => super::flow::draw_button(lparam),
+        WM_ERASEBKGND => erase_palette(hwnd, wparam),
         WM_CTLCOLORSTATIC => light_color(hwnd, msg, wparam, lparam, &[]),
         WM_COMMAND => {
             match wparam.0 & 0xffff {
@@ -2431,7 +2450,7 @@ unsafe fn build_about(hwnd: HWND) {
         hwnd,
         w!("BUTTON"),
         "Check for Update",
-        WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP,
+        WINDOW_STYLE(BS_OWNERDRAW as u32) | WS_TABSTOP,
         ID_ABOUT_CHECK,
         132,
         74,
@@ -2455,7 +2474,7 @@ unsafe fn build_about(hwnd: HWND) {
         hwnd,
         w!("BUTTON"),
         "How to License",
-        WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP,
+        WINDOW_STYLE(BS_OWNERDRAW as u32) | WS_TABSTOP,
         ID_ABOUT_HOW,
         178,
         204,
@@ -2466,7 +2485,7 @@ unsafe fn build_about(hwnd: HWND) {
         hwnd,
         w!("BUTTON"),
         "Registration",
-        WINDOW_STYLE(BS_DEFPUSHBUTTON as u32) | WS_TABSTOP,
+        WINDOW_STYLE(BS_OWNERDRAW as u32) | WS_TABSTOP,
         ID_ABOUT_REG,
         273,
         204,
@@ -2524,7 +2543,7 @@ extent allowed by law.",
         hwnd,
         w!("BUTTON"),
         "Close",
-        WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP,
+        WINDOW_STYLE(BS_OWNERDRAW as u32) | WS_TABSTOP,
         ID_ABOUT_CLOSE,
         147,
         384,
@@ -2540,6 +2559,8 @@ unsafe extern "system" fn about_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_DRAWITEM => super::flow::draw_button(lparam),
+        WM_ERASEBKGND => erase_palette(hwnd, wparam),
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
@@ -3039,31 +3060,12 @@ unsafe extern "system" fn progress_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
-        // OWNER REPORT (2026-12-29): the dark/light mix in this dialog
-        // looked broken. Like the reference recordings, the Download
-        // status dialog stays LIGHT in every theme — handle the colour
-        // messages here instead of letting the palette-based tail
-        // recolour it.
-        WM_ERASEBKGND => {
-            let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
-            let mut rc = RECT::default();
-            let _ = GetClientRect(hwnd, &mut rc);
-            let _ = FillRect(hdc, &rc, GetSysColorBrush(COLOR_BTNFACE));
-            LRESULT(1)
+        // Owner 2026-12-30: every popup flat dark/light, no white.
+        WM_ERASEBKGND => erase_palette(hwnd, wparam),
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
+            ctl_color(msg, wparam, lparam)
         }
-        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
-            let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
-            let _ = SetBkMode(hdc, TRANSPARENT);
-            let _ = SetTextColor(hdc, COLORREF(0));
-            LRESULT(GetSysColorBrush(COLOR_BTNFACE).0 as isize)
-        }
-        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
-            let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
-            let _ = windows::Win32::Graphics::Gdi::SetBkColor(hdc, COLORREF(0xFFFFFF));
-            let _ = SetTextColor(hdc, COLORREF(0));
-            LRESULT(GetStockObject(WHITE_BRUSH).0 as isize)
-        }
-        WM_DRAWITEM => super::flow::draw_button_light(lparam),
+        WM_DRAWITEM => super::flow::draw_button(lparam),
         WM_TIMER => {
             refresh_progress(hwnd);
             LRESULT(0)
@@ -3600,11 +3602,7 @@ pub unsafe fn show_generic(spec: GenericDialogSpec) -> GenericResult {
         .min(spec.buttons.len().saturating_sub(1));
     let mut default_hwnd = HWND::default();
     for (i, text) in spec.buttons.iter().enumerate() {
-        let style = if i == default_btn {
-            BS_DEFPUSHBUTTON
-        } else {
-            BS_PUSHBUTTON
-        };
+        let style = BS_OWNERDRAW;
         let btn = ctrl(
             hwnd,
             w!("BUTTON"),
@@ -3694,6 +3692,8 @@ unsafe extern "system" fn generic_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_DRAWITEM => super::flow::draw_button(lparam),
+        WM_ERASEBKGND => erase_palette(hwnd, wparam),
         WM_COMMAND => {
             let id = wparam.0 & 0xffff;
             if id >= ID_GEN_BTN0 {
@@ -3795,7 +3795,7 @@ pub unsafe fn show_video_formats(title: &str, labels: &[String]) -> Option<usize
         hwnd,
         w!("BUTTON"),
         "Download",
-        WINDOW_STYLE(BS_DEFPUSHBUTTON as u32) | WS_TABSTOP,
+        WINDOW_STYLE(BS_OWNERDRAW as u32) | WS_TABSTOP,
         ID_VF_DOWNLOAD,
         372,
         390,
@@ -3858,6 +3858,8 @@ unsafe extern "system" fn video_formats_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_DRAWITEM => super::flow::draw_button(lparam),
+        WM_ERASEBKGND => erase_palette(hwnd, wparam),
         WM_COMMAND => {
             let id = wparam.0 & 0xffff;
             let notify = (wparam.0 >> 16) & 0xffff;
@@ -4717,7 +4719,7 @@ pub unsafe fn show_shutdown_countdown(seconds: u32) -> bool {
         hwnd,
         w!("BUTTON"),
         "Cancel shutdown",
-        WINDOW_STYLE(BS_DEFPUSHBUTTON as u32) | WS_TABSTOP,
+        WINDOW_STYLE(BS_OWNERDRAW as u32) | WS_TABSTOP,
         ID_COUNTDOWN_CANCEL,
         288,
         112,
@@ -4793,6 +4795,8 @@ unsafe extern "system" fn countdown_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_DRAWITEM => super::flow::draw_button(lparam),
+        WM_ERASEBKGND => erase_palette(hwnd, wparam),
         WM_TIMER => {
             let left = COUNTDOWN_LEFT.fetch_sub(1, Ordering::Relaxed) - 1;
             if left <= 0 {

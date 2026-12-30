@@ -749,7 +749,7 @@ unsafe extern "system" fn file_info_proc(
         // the dark palette.
         let target = HWND(lparam.0 as *mut _);
         let id = GetWindowLongPtrW(target, GWL_ID) as usize;
-        if matches!(id, FI_URL | FI_SAVE) && dark() {
+        if matches!(id, FI_URL | FI_SAVE) && false {
             let hdc = HDC(wparam.0 as *mut _);
             let _ = SetTextColor(hdc, hexc(0x000000));
             let _ = windows::Win32::Graphics::Gdi::SetBkColor(hdc, hexc(0xFFFFFF));

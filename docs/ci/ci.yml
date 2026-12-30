@@ -56,6 +56,30 @@ jobs:
           python tests/visual/compare.py --self-test
           powershell -ExecutionPolicy Bypass -File tests/visual/capture.ps1 -Exe dist\JDM.exe -Out jdm-main.png
           python tests/visual/compare.py jdm-main.png docs/images/ui-reference.png --reference-crop 0,0,1365,666 --resize-reference-to-screenshot --exclude-rect 602,165,199,341 --json --diff-out jdm-main.diff.png | Tee-Object ssim.json
+          foreach ($d in @("delete","options","about","registration","scheduler","video")) {
+            $env:JDM_TEST_DIALOG = $d
+            powershell -ExecutionPolicy Bypass -File tests/visual/capture.ps1 -Exe dist\JDM.exe -Out "jdm-dialog-$d.png" -SettleSec 4
+          }
+          Remove-Item Env:JDM_TEST_DIALOG
+      - name: Five sample video downloads + YouTube list fixture (real Windows)
+        shell: pwsh
+        run: |
+          node --test extension/tests/video-formats.test.mjs
+          $videos = @(
+            "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4",
+            "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.webm",
+            "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
+            "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4",
+            "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
+          )
+          $i = 0
+          foreach ($u in $videos) {
+            $i++
+            Write-Host "video $i/5: $u"
+            cargo run --release -p jdm-engine --example ci_download -- $u "$env:RUNNER_TEMP\jdm-video-$i.bin"
+            if ($LASTEXITCODE -ne 0) { throw "video $i download failed" }
+          }
+          Write-Host "5/5 sample videos downloaded and byte-verified"
       - name: Installer silent install + uninstall smoke (real Windows)
         shell: pwsh
         run: |
@@ -86,6 +110,7 @@ jobs:
             jdm-main.png
             jdm-main.diff.png
             ssim.json
+            jdm-dialog-*.png
           if-no-files-found: warn
   linux:
     name: Linux tests + Wine/SSIM/Playwright

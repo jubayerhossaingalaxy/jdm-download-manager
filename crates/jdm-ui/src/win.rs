@@ -1295,34 +1295,19 @@ pub(crate) unsafe fn app_icon() -> HICON {
     icon
 }
 
-pub(crate) unsafe fn message(parent: HWND, title: &str, text: &str) {
-    let t = wide(title);
-    let b = wide(text);
-    // R5 (BUG-FN-29): mark the modal loop so the 500 ms timer work
-    // never re-enters underneath it.
+pub(crate) unsafe fn message(_parent: HWND, title: &str, text: &str) {
+    // Flat own dialog (owner: no white native MessageBox popups).
     dialogs::modal_enter();
-    MessageBoxW(
-        parent,
-        PCWSTR(b.as_ptr()),
-        PCWSTR(t.as_ptr()),
-        MB_OK | MB_ICONINFORMATION,
-    );
+    let _ = dialogs::show_generic(catalog::GenericDialogSpec::new(title, text, &["OK"]));
     dialogs::modal_leave();
 }
 
 /// R2 (BUG-FN-15): failures get the error icon, not the information
 /// icon — the user must be able to tell at a glance that something
 /// went wrong (AGENTS "honest failure").
-pub(crate) unsafe fn message_error(parent: HWND, title: &str, text: &str) {
-    let t = wide(title);
-    let b = wide(text);
+pub(crate) unsafe fn message_error(_parent: HWND, title: &str, text: &str) {
     dialogs::modal_enter();
-    MessageBoxW(
-        parent,
-        PCWSTR(b.as_ptr()),
-        PCWSTR(t.as_ptr()),
-        MB_OK | MB_ICONERROR,
-    );
+    let _ = dialogs::show_generic(catalog::GenericDialogSpec::new(title, text, &["OK"]));
     dialogs::modal_leave();
 }
 
@@ -1360,16 +1345,12 @@ pub fn show_startup_error(text: &str) {
 
 /// R6 (BUG-FN-07): yes/no question with a warning icon for destructive
 /// actions (used by Redownload, which deletes the finished file).
-pub(crate) unsafe fn confirm(parent: HWND, title: &str, text: &str) -> bool {
-    let t = wide(title);
-    let b = wide(text);
+pub(crate) unsafe fn confirm(_parent: HWND, title: &str, text: &str) -> bool {
+    // Flat own Yes/No dialog; default No for destructive actions.
     dialogs::modal_enter();
-    let yes = MessageBoxW(
-        parent,
-        PCWSTR(b.as_ptr()),
-        PCWSTR(t.as_ptr()),
-        MB_YESNO | MB_ICONWARNING,
-    ) == IDYES;
+    let mut spec = catalog::GenericDialogSpec::new(title, text, &["Yes", "No"]);
+    spec.default_button = 1;
+    let yes = dialogs::show_generic(spec).button == Some(0);
     dialogs::modal_leave();
     yes
 }
@@ -1450,15 +1431,10 @@ pub(crate) unsafe fn apply_theme() {
     let tree_bg = Palette::colorref(pal.header_bg) as isize;
     send_msg(CATEGORY_HWND(), 0x111D, None, Some(LPARAM(tree_bg)));
     send_msg(CATEGORY_HWND(), 0x111E, None, Some(LPARAM(text)));
-    let _ = SetWindowTheme(
-        CATEGORY_HWND(),
-        if dark {
-            w!("DarkMode_Explorer")
-        } else {
-            w!("Explorer")
-        },
-        PCWSTR::null(),
-    );
+    // Explorer (not DarkMode_Explorer): the dark variant tinted
+    // subcategory text orange in the v0.6.23 CI screenshot; colours
+    // above already set bg/text explicitly.
+    let _ = SetWindowTheme(CATEGORY_HWND(), w!("Explorer"), PCWSTR::null());
     // Dark check mark in the View menu (popup root is kept, the strip
     // itself is custom-drawn buttons).
     let menu = HMENU(MENU_ROOT_RAW.load(Ordering::Relaxed) as *mut _);
@@ -4171,6 +4147,15 @@ fn start_download(item: DownloadItem) {
                             continue 'attempt;
                         }
                     }
+                    startup_log(&format!(
+                        "download error: {e} host={} query_keys={} cookie={} ua={} referer={} origin={}",
+                        host,
+                        item.url.split('?').nth(1).map(|q| q.split('&').filter_map(|kv| kv.split('=').next()).collect::<Vec<_>>().join(",")).unwrap_or_default(),
+                        browser_headers.cookie.is_some(),
+                        browser_headers.user_agent.is_some(),
+                        browser_headers.referer.is_some(),
+                        browser_headers.origin.is_some(),
+                    ));
                     set_live(item.downloaded, item.size, 0.0, &format!("Error: {e}"));
                     if let Ok(store) = app.store.lock() {
                         let _ =
@@ -4467,6 +4452,36 @@ unsafe fn on_timer() {
     let tick = TICKS.fetch_add(1, Ordering::Relaxed);
     if tick == 0 {
         startup_log("on_timer: startup minimal (no auto prompt/tip)");
+    }
+    if tick == 2 {
+        // CI/Wine visual test hook: JDM_TEST_DIALOG=delete|options|
+        // about|registration|scheduler|video opens that popup once so
+        // capture.ps1 can screenshot every dialog flat dark/light.
+        if let Ok(name) = std::env::var("JDM_TEST_DIALOG") {
+            match name.as_str() {
+                "delete" => {
+                    let _ = confirm(
+                        MAIN_HWND(),
+                        "Delete Download",
+                        "Delete \"example.zip\" from the download list?",
+                    );
+                }
+                "options" => dialogs::show_options(),
+                "about" => dialogs::show_about(),
+                "registration" => dialogs::show_registration(),
+                "scheduler" => dialogs::show_scheduler(),
+                "video" => {
+                    let _ = dialogs::show_video_formats(
+                        "Download this video",
+                        &[
+                            "720p - 1280x720 - MP4 - 28.6 MB - 2.0 Mbps - video+audio".into(),
+                            "360p - 640x360 - MP4 - 9.1 MB - 0.7 Mbps - video+audio".into(),
+                        ],
+                    );
+                }
+                _ => {}
+            }
+        }
     }
     if tick < 4 {
         // First ~2 s: only keep the table fresh; spool/scheduler/

@@ -990,9 +990,7 @@ fn connect_tcp(ctx: &Ctx, url: &ParsedUrl) -> Result<(TcpStream, Option<ProxyCon
                 }
                 // CONNECT tunnel, then TLS inside it.
                 let authority = url.authority();
-                let mut req = format!(
-                    "CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\nProxy-Connection: keep-alive\r\n"
-                );
+                let mut req = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n");
                 if let Some(auth) = proxy_auth_value(&proxy) {
                     req.push_str(&format!("Proxy-Authorization: {auth}\r\n"));
                 }
@@ -1283,6 +1281,18 @@ fn request_once(
                 continue;
             }
             extra.push((name, value.clone()));
+        }
+    }
+    if !ctx.extra_headers.is_empty() {
+        // Captured browser download: present like the browser fetch
+        // that produced the signed URL (video CDNs 403 bare clients).
+        for (n, v) in [
+            ("accept-language", "en-US,en;q=0.9"),
+            ("sec-fetch-dest", "empty"),
+            ("sec-fetch-mode", "cors"),
+            ("sec-fetch-site", "cross-site"),
+        ] {
+            extra.push((n.into(), v.into()));
         }
     }
     if let Some((a, b)) = range {

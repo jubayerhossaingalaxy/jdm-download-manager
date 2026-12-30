@@ -169,7 +169,7 @@ function queueVideo(fields) {
       });
     }));
   }).then(function (enriched) {
-    fields.formats = enriched;
+    fields.formats = freshMediaFor(enriched);
     var message = P.makeVideoCandidate(fields);
     if (!message) throw new Error("no downloadable video found");
     return sendToHost(message);
@@ -338,3 +338,30 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
 
   return false;
 });
+
+/* Observe real media requests the browser itself makes (fresh signed
+ * videoplayback URLs) so format list can prefer a URL the browser
+ * just used successfully over a stale player-response URL. */
+var recentMedia = [];
+try {
+  if (chrome.webRequest && chrome.webRequest.onBeforeRequest) {
+    chrome.webRequest.onBeforeRequest.addListener(function (d) {
+      try {
+        var u = new URL(d.url);
+        if (/videoplayback/.test(u.pathname) || /\.(mp4|webm|m3u8|mpd)(\?|$)/i.test(d.url)) {
+          recentMedia.push({ url: d.url, tabId: d.tabId, at: Date.now(),
+            itag: u.searchParams.get("itag") || "" });
+          recentMedia = recentMedia.filter(function (m) { return Date.now() - m.at < 600000; }).slice(-40);
+        }
+      } catch (e) {}
+    }, { urls: ["https://*.googlevideo.com/*", "https://*/*.mp4*", "https://*/*.webm*"] });
+  }
+} catch (e) {}
+function freshMediaFor(formats) {
+  return formats.map(function (f) {
+    if (!f || !f.itag) return f;
+    var hit = null;
+    recentMedia.forEach(function (m) { if (String(m.itag) === String(f.itag)) hit = m; });
+    return hit ? Object.assign({}, f, { url: hit.url }) : f;
+  });
+}

@@ -6,7 +6,7 @@
       "48": "icons/icon48.png",
       "128": "icons/icon128.png"
     },
-    "default_title": "Jubayer Download Manager — click to toggle capture"
+    "default_title": "Jubayer Download Manager \u2014 click to toggle capture"
   },
   "background": {
     "scripts": [
@@ -55,8 +55,9 @@
     "contextMenus",
     "storage",
     "activeTab",
-    "cookies"
+    "cookies",
+    "webRequest"
   ],
   "short_name": "JDM",
-  "version": "0.6.23"
+  "version": "0.6.24"
 }
