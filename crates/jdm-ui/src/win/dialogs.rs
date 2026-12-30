@@ -29,10 +29,11 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
     BST_CHECKED, LVCF_TEXT, LVCF_WIDTH, LVCOLUMNW, LVIF_TEXT, LVITEMW, LVM_DELETEALLITEMS,
-    LVM_GETNEXTITEM, LVM_INSERTCOLUMNW, LVM_INSERTITEMW, LVM_SETEXTENDEDLISTVIEWSTYLE,
-    LVM_SETITEMSTATE, LVM_SETITEMTEXTW, LVNI_SELECTED, LVS_EX_FULLROWSELECT, LVS_NOCOLUMNHEADER,
-    LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL, NMHDR, TCIF_TEXT, TCITEMW, TCM_GETCURSEL,
-    TCM_GETITEMCOUNT, TCM_INSERTITEMW, TCM_SETCURSEL, TCN_SELCHANGE, TCS_MULTILINE,
+    LVM_GETNEXTITEM, LVM_INSERTCOLUMNW, LVM_INSERTITEMW, LVM_SETBKCOLOR,
+    LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETITEMSTATE, LVM_SETITEMTEXTW, LVM_SETTEXTBKCOLOR,
+    LVM_SETTEXTCOLOR, LVNI_SELECTED, LVS_EX_FULLROWSELECT, LVS_NOCOLUMNHEADER, LVS_REPORT,
+    LVS_SHOWSELALWAYS, LVS_SINGLESEL, NMHDR, TCIF_TEXT, TCITEMW, TCM_GETCURSEL, TCM_GETITEMCOUNT,
+    TCM_GETITEMW, TCM_INSERTITEMW, TCM_SETCURSEL, TCN_SELCHANGE, TCS_MULTILINE, TCS_OWNERDRAWFIXED,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows::Win32::UI::Shell::ShellExecuteW;
@@ -715,7 +716,7 @@ unsafe fn build_options(hwnd: HWND) {
         hwnd,
         w!("SysTabControl32"),
         "",
-        WS_TABSTOP | WINDOW_STYLE(TCS_MULTILINE),
+        WS_TABSTOP | WINDOW_STYLE(TCS_MULTILINE | TCS_OWNERDRAWFIXED),
         ID_OPT_TAB,
         1,
         0,
@@ -1352,6 +1353,44 @@ unsafe fn apply_options() {
     apply_theme();
 }
 
+unsafe fn draw_tab(lparam: LPARAM) -> LRESULT {
+    let base = lparam.0 as *const u8;
+    let item_id = *(base.add(8) as *const u32) as usize;
+    let state_bits = *(base.add(16) as *const u32);
+    let ctl = HWND(*(base.add(24) as *const isize) as *mut _);
+    let hdc = windows::Win32::Graphics::Gdi::HDC(*(base.add(32) as *const isize) as *mut _);
+    let rc = *(base.add(40) as *const RECT);
+    let pal = super::palette();
+    let selected = state_bits & 0x0001 != 0;
+    let bg = if selected { pal.surface } else { pal.bg };
+    let brush = CreateSolidBrush(COLORREF(Palette::colorref(bg)));
+    let _ = FillRect(hdc, &rc, brush);
+    let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(brush.0));
+    let mut buf = [0u16; 64];
+    let mut item = TCITEMW {
+        mask: TCIF_TEXT,
+        pszText: windows::core::PWSTR(buf.as_mut_ptr()),
+        cchTextMax: 64,
+        ..Default::default()
+    };
+    send_msg(
+        ctl,
+        TCM_GETITEMW,
+        Some(WPARAM(item_id)),
+        Some(LPARAM(&mut item as *mut _ as isize)),
+    );
+    let _ = SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, COLORREF(Palette::colorref(pal.text)));
+    let mut rc2 = rc;
+    let _ = DrawTextW(
+        hdc,
+        &mut buf,
+        &mut rc2,
+        windows::Win32::Graphics::Gdi::DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+    );
+    LRESULT(1)
+}
+
 unsafe extern "system" fn options_proc(
     hwnd: HWND,
     msg: u32,
@@ -1359,7 +1398,13 @@ unsafe extern "system" fn options_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
-        WM_DRAWITEM => super::flow::draw_button(lparam),
+        WM_DRAWITEM => {
+            if wparam.0 == ID_OPT_TAB {
+                draw_tab(lparam)
+            } else {
+                super::flow::draw_button(lparam)
+            }
+        }
         WM_ERASEBKGND => erase_palette(hwnd, wparam),
         WM_NOTIFY => {
             let hdr = &*(lparam.0 as *const NMHDR);
@@ -1584,7 +1629,25 @@ unsafe fn build_scheduler(hwnd: HWND) {
         248,
         284,
     ));
-    let _ = windows::Win32::UI::Controls::SetWindowTheme(list, w!("Explorer"), PCWSTR::null());
+    let pal = super::palette();
+    send_msg(
+        list,
+        LVM_SETBKCOLOR,
+        None,
+        Some(LPARAM(Palette::colorref(pal.surface) as isize)),
+    );
+    send_msg(
+        list,
+        LVM_SETTEXTBKCOLOR,
+        None,
+        Some(LPARAM(Palette::colorref(pal.surface) as isize)),
+    );
+    send_msg(
+        list,
+        LVM_SETTEXTCOLOR,
+        None,
+        Some(LPARAM(Palette::colorref(pal.text) as isize)),
+    );
     send_msg(
         list,
         LVM_SETEXTENDEDLISTVIEWSTYLE,
@@ -1702,7 +1765,7 @@ unsafe fn build_scheduler(hwnd: HWND) {
     ));
     f9(check(
         hwnd,
-        "Shut down the computer when the queue finishes",
+        "Shut down PC when queue finishes",
         ID_SCHED_SHUTDOWN,
         288,
         240,
@@ -2434,9 +2497,9 @@ unsafe fn build_about(hwnd: HWND) {
         "Jubayer Download Manager",
         WINDOW_STYLE(1), // SS_CENTER
         ID_ABOUT_TITLE,
-        90,
+        76,
         10,
-        264,
+        300,
         32,
     ));
     let _ = send_msg(
@@ -2855,7 +2918,25 @@ unsafe fn build_progress(hwnd: HWND) {
         505,
         128,
     );
-    let _ = windows::Win32::UI::Controls::SetWindowTheme(list, w!("Explorer"), PCWSTR::null());
+    let pal = super::palette();
+    send_msg(
+        list,
+        LVM_SETBKCOLOR,
+        None,
+        Some(LPARAM(Palette::colorref(pal.surface) as isize)),
+    );
+    send_msg(
+        list,
+        LVM_SETTEXTBKCOLOR,
+        None,
+        Some(LPARAM(Palette::colorref(pal.surface) as isize)),
+    );
+    send_msg(
+        list,
+        LVM_SETTEXTCOLOR,
+        None,
+        Some(LPARAM(Palette::colorref(pal.text) as isize)),
+    );
     send_msg(
         list,
         LVM_SETEXTENDEDLISTVIEWSTYLE,
