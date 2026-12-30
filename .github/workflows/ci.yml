@@ -122,7 +122,10 @@ jobs:
         with:
           name: jdm-wine-smoke
           path: |
-            dist/wine-smoke/
+            dist/wine-smoke/*.png
+            dist/wine-smoke/*.txt
+            dist/wine-smoke/*.log
+            dist/wine-smoke/*.json
             dist/playwright-extension.png
           if-no-files-found: warn
       - name: Playwright extension load + screenshot
