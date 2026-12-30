@@ -56,9 +56,10 @@ jobs:
           python tests/visual/compare.py --self-test
           powershell -ExecutionPolicy Bypass -File tests/visual/capture.ps1 -Exe dist\JDM.exe -Out jdm-main.png
           python tests/visual/compare.py jdm-main.png docs/images/ui-reference.png --reference-crop 0,0,1365,666 --resize-reference-to-screenshot --exclude-rect 602,165,199,341 --json --diff-out jdm-main.diff.png | Tee-Object ssim.json
+          $titles = @{ delete="*Delete*"; options="*Configuration*"; about="*About*"; registration="*Registration*"; scheduler="*Scheduler*"; video="*video*" }
           foreach ($d in @("delete","options","about","registration","scheduler","video")) {
             $env:JDM_TEST_DIALOG = $d
-            powershell -ExecutionPolicy Bypass -File tests/visual/capture.ps1 -Exe dist\JDM.exe -Out "jdm-dialog-$d.png" -SettleSec 4
+            powershell -ExecutionPolicy Bypass -File tests/visual/capture.ps1 -Exe dist\JDM.exe -Out "jdm-dialog-$d.png" -SettleSec 4 -WindowTitleLike $titles[$d]
           }
           Remove-Item Env:JDM_TEST_DIALOG
       - name: Five sample video downloads + YouTube list fixture (real Windows)
@@ -68,8 +69,8 @@ jobs:
           $videos = @(
             "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4",
             "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.webm",
-            "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
-            "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4",
+            "https://www.w3schools.com/html/mov_bbb.mp4",
+            "https://filesamples.com/samples/video/mp4/sample_640x360.mp4",
             "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
           )
           $i = 0

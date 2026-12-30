@@ -81,7 +81,7 @@ function Find-MainWindow([int]$ProcessId, [string]$TitleLike) {
         $rect = New-Object JdmCapture.RECT
         if (-not [JdmCapture.Win32]::GetWindowRect($hWnd, [ref]$rect)) { return $true }
         $w = $rect.Right - $rect.Left; $h = $rect.Bottom - $rect.Top
-        if ($w -lt 200 -or $h -lt 150) { return $true }  # skip helpers/popups
+        if ($w -lt 200 -or $h -lt 120) { return $true }  # skip helpers/popups
         $sb = New-Object Text.StringBuilder 512
         [void][JdmCapture.Win32]::GetWindowText($hWnd, $sb, $sb.Capacity)
         $title = $sb.ToString()
@@ -109,7 +109,7 @@ try {
         if ($proc.HasExited) {
             throw "JDM exited early with code $($proc.ExitCode) before showing a window"
         }
-        $window = Find-MainWindow -ProcessId $proc.Id -TitleLike $WindowTitleLike
+        $window = Find-MainWindow -ProcessId $proc.Id -TitleLike "*"  # main first; dialog filter applied after settle
         if ($window) { break }
         Start-Sleep -Milliseconds 250
     }
@@ -121,6 +121,11 @@ try {
     [void][JdmCapture.Win32]::ShowWindow($window.Handle, 9)  # SW_RESTORE
     [void][JdmCapture.Win32]::SetForegroundWindow($window.Handle)
     Start-Sleep -Seconds $SettleSec
+
+    # A test dialog (JDM_TEST_DIALOG) opens after the main window; re-find
+    # so the title filter can select the dialog instead of the main window.
+    $again = Find-MainWindow -ProcessId $proc.Id -TitleLike $WindowTitleLike
+    if ($again) { $window = $again; Write-Host "capture window: '$($window.Title)'" }
 
     # Re-read the rect after restore/foreground; it may have moved/resized.
     $rect = New-Object JdmCapture.RECT
