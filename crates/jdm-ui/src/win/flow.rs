@@ -338,61 +338,6 @@ pub(crate) unsafe fn draw_button(lparam: LPARAM) -> LRESULT {
 /// R-D4: light-styled owner-drawn button for dialogs that stay light
 /// in every theme (Download status) — the palette version would draw
 /// dark fills on them.
-pub(crate) unsafe fn draw_button_light(lparam: LPARAM) -> LRESULT {
-    let base = lparam.0 as *const u8;
-    let ctl_id = *(base.add(4) as *const u32) as usize;
-    let state_bits = *(base.add(16) as *const u32);
-    let ctl_hwnd = HWND(*(base.add(24) as *const isize) as *mut _);
-    let hdc = HDC(*(base.add(32) as *const isize) as *mut _);
-    let rc = *(base.add(40) as *const RECT);
-    let _ = ctl_id;
-    let disabled = state_bits & 0x0004 != 0;
-    let pressed = state_bits & 0x0001 != 0;
-    let parent = GetParent(ctl_hwnd).unwrap_or_default();
-    let is_default = DEFAULT_BTN
-        .lock()
-        .ok()
-        .and_then(|m| m.get(&(parent.0 as usize)).copied())
-        == Some(ctl_id);
-    let fill_rgb = if pressed && !disabled {
-        0xCCE4F7
-    } else {
-        0xE1E1E1
-    };
-    let fill = CreateSolidBrush(hexc(fill_rgb));
-    let _ = FillRect(hdc, &rc, fill);
-    let _ = DeleteObject(HGDIOBJ(fill.0));
-    let border = if is_default { 0x0078D7 } else { 0xADADAD };
-    let brush = CreateSolidBrush(hexc(border));
-    let _ = FrameRect(hdc, &rc, brush);
-    let _ = DeleteObject(HGDIOBJ(brush.0));
-    let mut buf = [0u16; 128];
-    let len = GetWindowTextW(ctl_hwnd, &mut buf).max(0) as usize;
-    let font = GetStockObject(DEFAULT_GUI_FONT);
-    let old = SelectObject(hdc, font);
-    SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, hexc(if disabled { 0xA0A0A0 } else { 0x000000 }));
-    let mut trc = RECT {
-        left: rc.left + 2,
-        top: rc.top,
-        right: rc.right - 2,
-        bottom: rc.bottom,
-    };
-    if len > 0 {
-        let _ = DrawTextW(
-            hdc,
-            &mut buf[..len],
-            &mut trc,
-            DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
-        );
-    }
-    let _ = SelectObject(hdc, old);
-    LRESULT(1)
-}
-
-/// 1px frame around a borderless control, painted by the dialog in
-/// WM_PAINT (dark: white frame around dark read-only boxes; light:
-/// #7A7A7A frame around white boxes).
 unsafe fn paint_frame(hdc: HDC, dialog: HWND, ctl_hwnd: HWND) {
     if ctl_hwnd.is_invalid() {
         return;

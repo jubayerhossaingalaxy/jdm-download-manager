@@ -22,10 +22,10 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, CreateFontIndirectW, CreatePen, CreateSolidBrush, DeleteObject,
-    DrawTextW, EndPaint, FillRect, FrameRect, GetObjectW, GetStockObject, GetSysColorBrush,
-    InvalidateRect, LineTo, MoveToEx, SelectObject, SetBkMode, SetTextColor, COLOR_BTNFACE,
-    DEFAULT_CHARSET, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FW_BOLD, HBRUSH, HFONT,
-    LOGFONTW, PAINTSTRUCT, PS_SOLID, TRANSPARENT, WHITE_BRUSH,
+    DrawTextW, EndPaint, FillRect, FrameRect, GetObjectW, GetSysColorBrush, InvalidateRect, LineTo,
+    MoveToEx, SelectObject, SetBkMode, SetTextColor, COLOR_BTNFACE, DEFAULT_CHARSET, DT_NOPREFIX,
+    DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FW_BOLD, HFONT, LOGFONTW, PAINTSTRUCT, PS_SOLID,
+    TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
