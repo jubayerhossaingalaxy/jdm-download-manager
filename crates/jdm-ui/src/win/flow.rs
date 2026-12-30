@@ -244,8 +244,9 @@ unsafe fn dialog_box(class: PCWSTR, title: &str, w: i32, h: i32) -> Option<HWND>
 }
 
 unsafe extern "system" fn child_enum(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    let f = &mut *(lparam.0 as *mut &mut dyn FnMut(HWND));
-    f(hwnd);
+    // lparam carries the theme name pointer (no closure fat-pointer cast).
+    let theme = PCWSTR(lparam.0 as *const u16);
+    let _ = SetWindowTheme(hwnd, theme, PCWSTR::null());
     BOOL(1)
 }
 
@@ -258,10 +259,7 @@ pub(crate) unsafe fn theme_children(hwnd: HWND) {
     } else {
         w!("Explorer")
     };
-    let mut f = |child: HWND| {
-        let _ = SetWindowTheme(child, theme, PCWSTR::null());
-    };
-    let _ = EnumChildWindows(hwnd, Some(child_enum), LPARAM(&mut f as *mut _ as isize));
+    let _ = EnumChildWindows(hwnd, Some(child_enum), LPARAM(theme.0 as isize));
 }
 
 /// WM_DRAWITEM for our owner-drawn dialog buttons.
